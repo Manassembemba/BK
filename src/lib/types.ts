@@ -180,3 +180,20 @@ export interface Setting {
   value: string
   description: string | null
 }
+
+export type CashCurrency = 'USD' | 'CDF'
+
+export interface CashMovement {
+  id: number
+  currency: CashCurrency
+  movement_type: 'in' | 'out'
+  category: string
+  payment_method: string
+  amount: number
+  description: string
+  reference: string | null
+  movement_date: string
+  recorded_by: string | null
+  created_at: string
+  recorder?: Profile
+}

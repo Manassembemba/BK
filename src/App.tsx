@@ -43,6 +43,7 @@ const InvoiceList = lazyWithFallback(() => import('./pages/invoices/InvoiceList'
 const InvoiceDetail = lazyWithFallback(() => import('./pages/invoices/InvoiceDetail'), 'Détail Facture')
 
 const PaymentList = lazyWithFallback(() => import('./pages/payments/PaymentList'), 'Paiements')
+const CashRegistersPage = lazyWithFallback(() => import('./pages/cash/CashRegistersPage'), 'Caisses USD & CDF')
 
 const ReportsPage = lazyWithFallback(() => import('./pages/reports/ReportsPage'), 'Rapports')
 const OccupationReport = lazyWithFallback(() => import('./pages/reports/OccupationReport'), "Rapport d'occupation")
@@ -97,6 +98,7 @@ export function App() {
               <Route path="/invoices/:id" element={<InvoiceDetail />} />
 
               <Route path="/payments" element={<PaymentList />} />
+              <Route path="/cash" element={<CashRegistersPage />} />
               <Route path="/alerts" element={<AlertsPage />} />
 
               <Route path="/reports" element={<ReportsPage />} />

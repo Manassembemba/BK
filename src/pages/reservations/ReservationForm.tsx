@@ -28,9 +28,15 @@ import {
   getSettings,
   getStayTypes,
   PartialDayRule,
+  recalculateSchedulesAfterPayment,
   resolveStayRate,
   syncDraftInvoiceWithStay,
 } from '../../services/reservations'
+import {
+  buildPaymentPayloads,
+  SmartPaymentFields,
+  SmartPaymentValues,
+} from '../../components/SmartPaymentFields'
 import PageHeader from '../../components/ui/PageHeader'
 
 function toDatetimeLocal(iso: string): string {
@@ -83,6 +89,16 @@ export const ReservationForm: React.FC = () => {
   const [paymentTerms, setPaymentTerms] = useState<string>('')
   const [notes, setNotes] = useState<string>('')
   const [status, setStatus] = useState<'pending' | 'confirmed'>('pending')
+
+  // Immediate dual-currency payment (create mode)
+  const [collectNow, setCollectNow] = useState(false)
+  const [smartPayment, setSmartPayment] = useState<SmartPaymentValues>({
+    usdAmount: '',
+    cdfAmount: '',
+    exchangeRate: 2850,
+  })
+  const [paymentMethod, setPaymentMethod] = useState('Espèces')
+  const [paymentRef, setPaymentRef] = useState('')
 
   // Available apartments
   const [availableApartments, setAvailableApartments] = useState<Apartment[]>([])
@@ -446,6 +462,29 @@ export const ReservationForm: React.FC = () => {
           await generatePaymentSchedule(inserted.id, checkInIso, checkOutIso, dailyRate, partialRule)
         }
 
+        if (collectNow) {
+          const entries = buildPaymentPayloads(smartPayment)
+          if (entries.length > 0) {
+            const { error: payError } = await supabase.from('payments').insert(
+              entries.map((entry) => ({
+                reservation_id: inserted.id,
+                invoice_id: null,
+                amount: entry.amount,
+                currency_paid: entry.currency_paid,
+                amount_original: entry.amount_original,
+                exchange_rate: entry.exchange_rate,
+                payment_date: new Date().toISOString(),
+                payment_method: paymentMethod,
+                reference: paymentRef.trim() || null,
+                recorded_by: profile?.id,
+                notes: 'Encaissement lors de la réservation',
+              }))
+            )
+            if (payError) throw payError
+            await recalculateSchedulesAfterPayment(inserted.id)
+          }
+        }
+
         await supabase.from('audit_logs').insert({
           user_id: profile?.id ?? null,
           action: 'create_reservation',
@@ -789,6 +828,70 @@ export const ReservationForm: React.FC = () => {
               />
             </div>
           </div>
+
+          {/* 5. Encaissement immédiat (Caisses USD / CDF) */}
+          {!isEdit && (
+            <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-base font-semibold text-gray-900">
+                    5. Encaissement immédiat (Caisse USD / CDF)
+                  </h2>
+                  <p className="text-xs text-gray-500">
+                    Enregistrez un paiement en Dollars, Francs Congolais ou mixte dès la réservation.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 cursor-pointer text-sm font-medium text-blue-700">
+                  <input
+                    type="checkbox"
+                    checked={collectNow}
+                    onChange={(e) => setCollectNow(e.target.checked)}
+                    className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  Encaisser maintenant
+                </label>
+              </div>
+
+              {collectNow && (
+                <div className="space-y-4 pt-2 border-t border-gray-100">
+                  <SmartPaymentFields
+                    remainingBalanceUsd={totalAmount}
+                    values={smartPayment}
+                    onChange={setSmartPayment}
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        Mode de paiement
+                      </label>
+                      <select
+                        value={paymentMethod}
+                        onChange={(e) => setPaymentMethod(e.target.value)}
+                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      >
+                        <option value="Espèces">Espèces (Caisse physique)</option>
+                        <option value="Mobile Money">Mobile Money</option>
+                        <option value="Virement bancaire">Virement bancaire</option>
+                        <option value="Carte bancaire">Carte bancaire</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">
+                        Référence (optionnel)
+                      </label>
+                      <input
+                        type="text"
+                        value={paymentRef}
+                        onChange={(e) => setPaymentRef(e.target.value)}
+                        placeholder="N° transaction / reçu..."
+                        className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Summary sidebar */}
