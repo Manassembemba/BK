@@ -1,5 +1,6 @@
 import { supabase } from '../lib/supabase'
 import { format } from 'date-fns'
+import { ApartmentStayRate, BillingMode, StayType } from '../lib/types'
 
 export type PartialDayRule = 'full' | 'ignore' | 'prorata'
 
@@ -270,7 +271,13 @@ export async function syncDraftInvoiceWithStay(
   checkIn: string,
   checkOut: string,
   dailyRate: number,
-  partialRule: PartialDayRule = 'full'
+  partialRule: PartialDayRule = 'full',
+  billingInfo?: {
+    stayTypeName?: string | null
+    billingMode?: BillingMode
+    durationHours?: number
+    overtimeHourlyRate?: number
+  }
 ): Promise<void> {
   const { data: drafts } = await supabase
     .from('invoices')
@@ -280,16 +287,30 @@ export async function syncDraftInvoiceWithStay(
 
   if (!drafts || drafts.length === 0) return
 
-  const days = calculateBillableDays(checkIn, checkOut, partialRule)
-  const total = Number((days * dailyRate).toFixed(2))
+  const billing = calculateStayBilling(
+    checkIn,
+    checkOut,
+    dailyRate,
+    billingInfo?.billingMode
+      ? {
+          billing_mode: billingInfo.billingMode,
+          duration_hours: billingInfo.durationHours ?? 24,
+          overtime_hourly_rate: billingInfo.overtimeHourlyRate ?? 0,
+        }
+      : null,
+    partialRule
+  )
 
   await supabase
     .from('invoices')
     .update({
       period_start: checkIn,
       period_end: checkOut,
-      days_billed: Math.ceil(days),
-      total_amount: total,
+      days_billed: Math.ceil(billing.units),
+      daily_rate: dailyRate,
+      total_amount: billing.totalAmount,
+      ...(billingInfo?.stayTypeName !== undefined ? { stay_type_name: billingInfo.stayTypeName } : {}),
+      ...(billingInfo?.billingMode ? { billing_mode: billingInfo.billingMode } : {}),
     })
     .in(
       'id',
@@ -391,4 +412,123 @@ export async function getSettings(): Promise<Record<string, string>> {
     }
   }
   return result
+}
+
+export async function getStayTypes(onlyActive = true): Promise<StayType[]> {
+  let query = supabase
+    .from('stay_types')
+    .select('*')
+    .order('sort_order', { ascending: true })
+    .order('id', { ascending: true })
+
+  if (onlyActive) {
+    query = query.eq('is_active', true)
+  }
+
+  const { data, error } = await query
+  if (error) throw error
+  return (data ?? []) as StayType[]
+}
+
+export async function getApartmentStayRates(): Promise<ApartmentStayRate[]> {
+  const { data, error } = await supabase.from('apartment_stay_rates').select('*')
+  if (error) throw error
+  return (data ?? []) as ApartmentStayRate[]
+}
+
+export function resolveStayRate(
+  stayType: StayType,
+  apartmentId: number | null,
+  overrides: ApartmentStayRate[]
+): { price: number; overtimeRate: number; isApartmentOverride: boolean } {
+  if (apartmentId) {
+    const match = overrides.find(
+      (o) => o.apartment_id === apartmentId && o.stay_type_id === stayType.id
+    )
+    if (match) {
+      return {
+        price: Number(match.price),
+        overtimeRate:
+          match.overtime_hourly_rate !== null && match.overtime_hourly_rate !== undefined
+            ? Number(match.overtime_hourly_rate)
+            : Number(stayType.overtime_hourly_rate || 0),
+        isApartmentOverride: true,
+      }
+    }
+  }
+  return {
+    price: Number(stayType.default_price),
+    overtimeRate: Number(stayType.overtime_hourly_rate || 0),
+    isApartmentOverride: false,
+  }
+}
+
+export function computeDefaultCheckOut(checkInLocal: string, stayType: StayType): string {
+  const start = new Date(checkInLocal)
+  if (isNaN(start.getTime())) return ''
+
+  if (stayType.billing_mode === 'day_use' && stayType.default_end_time) {
+    const [hh, mm] = stayType.default_end_time.split(':').map(Number)
+    if (!isNaN(hh) && !isNaN(mm)) {
+      const end = new Date(start)
+      end.setHours(hh, mm, 0, 0)
+      if (end <= start) {
+        end.setTime(start.getTime() + Math.max(1, stayType.duration_hours) * 60 * 60 * 1000)
+      }
+      return format(end, "yyyy-MM-dd'T'HH:mm")
+    }
+  }
+
+  const hours = Math.max(1, Number(stayType.duration_hours || 24))
+  const end = new Date(start.getTime() + hours * 60 * 60 * 1000)
+  if (stayType.billing_mode === 'daily' && stayType.default_end_time) {
+    const [hh, mm] = stayType.default_end_time.split(':').map(Number)
+    if (!isNaN(hh) && !isNaN(mm)) {
+      const nextDay = new Date(start)
+      nextDay.setDate(nextDay.getDate() + 1)
+      nextDay.setHours(hh, mm, 0, 0)
+      if (nextDay > start) {
+        return format(nextDay, "yyyy-MM-dd'T'HH:mm")
+      }
+    }
+  }
+  return format(end, "yyyy-MM-dd'T'HH:mm")
+}
+
+export function calculateStayBilling(
+  checkIn: string,
+  checkOut: string,
+  unitPrice: number,
+  stayType?: Pick<StayType, 'billing_mode' | 'duration_hours' | 'overtime_hourly_rate'> | null,
+  partialRule: PartialDayRule = 'full'
+): { units: number; totalAmount: number; overtimeHours: number; unitLabel: string } {
+  const start = new Date(checkIn).getTime()
+  const end = new Date(checkOut).getTime()
+  if (isNaN(start) || isNaN(end) || end <= start) {
+    return { units: 0, totalAmount: 0, overtimeHours: 0, unitLabel: 'jour(s)' }
+  }
+
+  const mode = stayType?.billing_mode ?? 'daily'
+
+  if (mode === 'fixed_hours' || mode === 'day_use') {
+    const diffHours = (end - start) / (1000 * 60 * 60)
+    const includedHours = Math.max(1, Number(stayType?.duration_hours || (mode === 'fixed_hours' ? 2 : 10)))
+    const overtimeHours = diffHours > includedHours + 0.05 ? Math.ceil(diffHours - includedHours) : 0
+    const overtimeRate = Number(stayType?.overtime_hourly_rate || 0)
+    const totalAmount = Number((unitPrice + overtimeHours * overtimeRate).toFixed(2))
+    return {
+      units: 1,
+      totalAmount,
+      overtimeHours,
+      unitLabel: 'forfait',
+    }
+  }
+
+  const days = calculateBillableDays(checkIn, checkOut, partialRule)
+  return {
+    units: days,
+    totalAmount: Number((days * unitPrice).toFixed(2)),
+    overtimeHours: 0,
+    unitLabel: 'jour(s)',
+  }
 }

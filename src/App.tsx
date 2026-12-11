@@ -53,6 +53,7 @@ const UnpaidReport = lazyWithFallback(() => import('./pages/reports/UnpaidReport
 const UserList = lazyWithFallback(() => import('./pages/users/UserList'), 'Utilisateurs')
 const UserForm = lazyWithFallback(() => import('./pages/users/UserForm'), 'Formulaire Utilisateur')
 const SettingsPage = lazyWithFallback(() => import('./pages/settings/SettingsPage'), 'Paramètres')
+const PricingPage = lazyWithFallback(() => import('./pages/settings/PricingPage'), 'Tarification')
 const AlertsPage = lazyWithFallback(() => import('./pages/alerts/AlertsPage'), 'Alertes')
 const AuditLogsPage = lazyWithFallback(() => import('./pages/audit/AuditLogsPage'), "Journal d'audit")
 
@@ -111,6 +112,7 @@ export function App() {
               <Route element={<ProtectedRoute allowedRoles={['admin']} />}>
                 <Route path="/users" element={<UserList />} />
                 <Route path="/users/new" element={<UserForm />} />
+                <Route path="/pricing" element={<PricingPage />} />
                 <Route path="/settings" element={<SettingsPage />} />
               </Route>
             </Route>

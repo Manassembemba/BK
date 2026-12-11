@@ -6,23 +6,29 @@ import {
   Building2,
   Calendar,
   Check,
+  Lock,
   Plus,
   Search,
+  Tag,
   User,
   Users,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { supabase } from '../../lib/supabase'
-import { Apartment, Client } from '../../lib/types'
+import { Apartment, ApartmentStayRate, Client, StayType } from '../../lib/types'
 import { useAuth } from '../../contexts/AuthContext'
 import {
-  calculateBillableDays,
+  calculateStayBilling,
   checkAvailability,
+  computeDefaultCheckOut,
   expireStalePendingReservations,
   generatePaymentSchedule,
   generateReservationNumber,
+  getApartmentStayRates,
   getSettings,
+  getStayTypes,
   PartialDayRule,
+  resolveStayRate,
   syncDraftInvoiceWithStay,
 } from '../../services/reservations'
 import PageHeader from '../../components/ui/PageHeader'
@@ -47,6 +53,12 @@ export const ReservationForm: React.FC = () => {
   const [defaultRate, setDefaultRate] = useState(10)
   const [longStayThreshold, setLongStayThreshold] = useState(30)
   const [partialRule, setPartialRule] = useState<PartialDayRule>('full')
+
+  // Stay types & pricing
+  const [stayTypes, setStayTypes] = useState<StayType[]>([])
+  const [apartmentRates, setApartmentRates] = useState<ApartmentStayRate[]>([])
+  const [selectedStayTypeId, setSelectedStayTypeId] = useState<number | null>(null)
+  const isAdmin = profile?.role === 'admin'
 
   // Form fields
   const [checkIn, setCheckIn] = useState<string>(() => {
@@ -88,9 +100,11 @@ export const ReservationForm: React.FC = () => {
   useEffect(() => {
     const init = async () => {
       try {
-        const [settings, clientsRes] = await Promise.all([
+        const [settings, clientsRes, typesData, aptRatesData] = await Promise.all([
           getSettings(),
           supabase.from('clients').select('*').order('full_name'),
+          getStayTypes(!isEdit).catch(() => [] as StayType[]),
+          getApartmentStayRates().catch(() => [] as ApartmentStayRate[]),
         ])
 
         const rate = Number(settings.default_daily_rate || '10')
@@ -99,8 +113,21 @@ export const ReservationForm: React.FC = () => {
         setDefaultRate(rate)
         setLongStayThreshold(threshold)
         setPartialRule(rule)
+        setStayTypes(typesData)
+        setApartmentRates(aptRatesData)
+
         if (!isEdit) {
-          setDailyRate(rate)
+          if (typesData.length > 0) {
+            const initialType =
+              searchParams.get('date')
+                ? typesData.find((t) => t.billing_mode === 'daily') ?? typesData[0]
+                : typesData[0]
+            setSelectedStayTypeId(initialType.id)
+            const resolved = resolveStayRate(initialType, selectedApartmentId, aptRatesData)
+            setDailyRate(resolved.price)
+          } else {
+            setDailyRate(rate)
+          }
         }
 
         if (clientsRes.data) {
@@ -125,6 +152,7 @@ export const ReservationForm: React.FC = () => {
             setCheckOut(toDatetimeLocal(resData.check_out_planned))
             setSelectedApartmentId(resData.apartment_id)
             setSelectedClientId(resData.client_id)
+            setSelectedStayTypeId(resData.stay_type_id ?? null)
             setDailyRate(Number(resData.daily_rate))
             setPaymentTerms(resData.payment_terms || '')
             setNotes(resData.notes || '')
@@ -203,16 +231,59 @@ export const ReservationForm: React.FC = () => {
     )
   }, [clients, clientSearch])
 
-  const billableDays = useMemo(() => {
-    if (!checkIn || !checkOut) return 0
-    return calculateBillableDays(checkIn, checkOut, partialRule)
-  }, [checkIn, checkOut, partialRule])
+  const selectedStayType = useMemo(
+    () => stayTypes.find((t) => t.id === selectedStayTypeId) ?? null,
+    [stayTypes, selectedStayTypeId]
+  )
 
-  const totalAmount = useMemo(() => {
-    return billableDays * (Number(dailyRate) || 0)
-  }, [billableDays, dailyRate])
+  const resolvedRateInfo = useMemo(() => {
+    if (!selectedStayType) return null
+    return resolveStayRate(selectedStayType, selectedApartmentId, apartmentRates)
+  }, [selectedStayType, selectedApartmentId, apartmentRates])
 
-  const isLongStay = billableDays >= longStayThreshold
+  const handleSelectStayType = (st: StayType) => {
+    setSelectedStayTypeId(st.id)
+    const resolved = resolveStayRate(st, selectedApartmentId, apartmentRates)
+    setDailyRate(resolved.price)
+
+    const effectiveCheckIn = checkIn || format(new Date(), "yyyy-MM-dd'T'HH:mm")
+    if (!checkIn) {
+      setCheckIn(effectiveCheckIn)
+    }
+    const autoOut = computeDefaultCheckOut(effectiveCheckIn, st)
+    if (autoOut) {
+      setCheckOut(autoOut)
+    }
+  }
+
+  const handleSelectApartment = (aptId: number) => {
+    setSelectedApartmentId(aptId)
+    if (selectedStayType) {
+      const resolved = resolveStayRate(selectedStayType, aptId, apartmentRates)
+      setDailyRate(resolved.price)
+    }
+  }
+
+  const billing = useMemo(() => {
+    if (!checkIn || !checkOut) {
+      return { units: 0, totalAmount: 0, overtimeHours: 0, unitLabel: 'jour(s)' }
+    }
+    const effectiveType = selectedStayType
+      ? {
+          billing_mode: selectedStayType.billing_mode,
+          duration_hours: selectedStayType.duration_hours,
+          overtime_hourly_rate:
+            resolvedRateInfo?.overtimeRate ?? Number(selectedStayType.overtime_hourly_rate || 0),
+        }
+      : null
+    return calculateStayBilling(checkIn, checkOut, Number(dailyRate) || 0, effectiveType, partialRule)
+  }, [checkIn, checkOut, dailyRate, selectedStayType, resolvedRateInfo, partialRule])
+
+  const billableDays = billing.units
+  const totalAmount = billing.totalAmount
+  const isLongStay =
+    (!selectedStayType || selectedStayType.billing_mode === 'daily') &&
+    billableDays >= longStayThreshold
 
   const handleCreateClient = async () => {
     if (!newClientName.trim()) {
@@ -289,6 +360,9 @@ export const ReservationForm: React.FC = () => {
           .update({
             apartment_id: selectedApartmentId,
             client_id: selectedClientId,
+            stay_type_id: selectedStayType?.id ?? null,
+            stay_type_name: selectedStayType?.name ?? null,
+            billing_mode: selectedStayType?.billing_mode ?? 'daily',
             check_in_planned: checkInIso,
             check_out_planned: checkOutIso,
             daily_rate: dailyRate,
@@ -309,7 +383,16 @@ export const ReservationForm: React.FC = () => {
           checkInIso,
           checkOutIso,
           dailyRate,
-          partialRule
+          partialRule,
+          selectedStayType
+            ? {
+                stayTypeName: selectedStayType.name,
+                billingMode: selectedStayType.billing_mode,
+                durationHours: selectedStayType.duration_hours,
+                overtimeHourlyRate:
+                  resolvedRateInfo?.overtimeRate ?? Number(selectedStayType.overtime_hourly_rate || 0),
+              }
+            : undefined
         )
         if (isLongStay && status === 'confirmed') {
           await generatePaymentSchedule(Number(id), checkInIso, checkOutIso, dailyRate, partialRule)
@@ -320,7 +403,12 @@ export const ReservationForm: React.FC = () => {
           action: 'update_reservation',
           entity_type: 'reservation',
           entity_id: Number(id),
-          details: { billable_days: billableDays, total_planned_amount: totalAmount, status },
+          details: {
+            stay_type_name: selectedStayType?.name ?? null,
+            billable_days: billableDays,
+            total_planned_amount: totalAmount,
+            status,
+          },
         })
 
         toast.success('Réservation mise à jour')
@@ -334,6 +422,9 @@ export const ReservationForm: React.FC = () => {
             apartment_id: selectedApartmentId,
             client_id: selectedClientId,
             created_by: profile?.id,
+            stay_type_id: selectedStayType?.id ?? null,
+            stay_type_name: selectedStayType?.name ?? null,
+            billing_mode: selectedStayType?.billing_mode ?? 'daily',
             check_in_planned: checkInIso,
             check_out_planned: checkOutIso,
             daily_rate: dailyRate || defaultRate,
@@ -397,6 +488,55 @@ export const ReservationForm: React.FC = () => {
 
       <form onSubmit={handleSubmit} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 space-y-6">
+          {/* 0. Type de séjour */}
+          {stayTypes.length > 0 && (
+            <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-semibold text-gray-900 flex items-center gap-2">
+                  <Tag className="w-5 h-5 text-blue-600" />
+                  Type de réservation & Tarif
+                </h2>
+                {!isAdmin && (
+                  <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 bg-slate-100 px-2.5 py-1 rounded-full">
+                    <Lock className="w-3 h-3" />
+                    Tarifs verrouillés (Admin)
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {stayTypes.map((st) => {
+                  const selected = selectedStayTypeId === st.id
+                  const rateForApt = resolveStayRate(st, selectedApartmentId, apartmentRates)
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => handleSelectStayType(st)}
+                      className={`text-left p-3.5 rounded-xl border-2 transition-all ${
+                        selected
+                          ? 'border-blue-600 bg-blue-50/60'
+                          : 'border-gray-200 hover:border-gray-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-gray-900">{st.name}</span>
+                        {selected && <Check className="w-4 h-4 text-blue-600 shrink-0" />}
+                      </div>
+                      <div className="mt-1.5 flex items-baseline gap-1">
+                        <span className="text-lg font-bold text-blue-600 tabular-nums">
+                          {rateForApt.price.toFixed(2)}
+                        </span>
+                        <span className="text-xs text-gray-500">
+                          USD / {st.billing_mode === 'daily' ? '24h' : `${st.duration_hours}h`}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {/* 1. Dates */}
           <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm space-y-4">
             <h2 className="text-base font-semibold text-gray-900 flex items-center gap-2">
@@ -411,7 +551,14 @@ export const ReservationForm: React.FC = () => {
                 <input
                   type="datetime-local"
                   value={checkIn}
-                  onChange={(e) => setCheckIn(e.target.value)}
+                  onChange={(e) => {
+                    const nextIn = e.target.value
+                    setCheckIn(nextIn)
+                    if (!isEdit && selectedStayType && nextIn) {
+                      const autoOut = computeDefaultCheckOut(nextIn, selectedStayType)
+                      if (autoOut) setCheckOut(autoOut)
+                    }
+                  }}
                   required
                   className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
@@ -456,7 +603,7 @@ export const ReservationForm: React.FC = () => {
                     <button
                       key={apt.id}
                       type="button"
-                      onClick={() => setSelectedApartmentId(apt.id)}
+                      onClick={() => handleSelectApartment(apt.id)}
                       className={`text-left p-4 rounded-xl border-2 transition-all flex items-center justify-between ${
                         selected
                           ? 'border-blue-600 bg-blue-50/50'
@@ -576,17 +723,33 @@ export const ReservationForm: React.FC = () => {
             <h2 className="text-base font-semibold text-gray-900">4. Détails de la réservation</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">
-                  Tarif journalier (USD)
+                <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center justify-between">
+                  <span>
+                    {selectedStayType && selectedStayType.billing_mode !== 'daily'
+                      ? 'Tarif du forfait (USD)'
+                      : 'Tarif journalier (USD)'}
+                  </span>
+                  {!isAdmin && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-normal text-slate-500">
+                      <Lock className="w-3 h-3" /> Lecture seule
+                    </span>
+                  )}
                 </label>
                 <input
                   type="number"
                   step="0.01"
                   min="0"
                   value={dailyRate}
-                  onChange={(e) => setDailyRate(Number(e.target.value))}
+                  readOnly={!isAdmin}
+                  onChange={(e) => {
+                    if (isAdmin) setDailyRate(Number(e.target.value))
+                  }}
                   required
-                  className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none ${
+                    isAdmin
+                      ? 'border-gray-300 focus:ring-2 focus:ring-blue-500 bg-white'
+                      : 'border-slate-200 bg-slate-100 text-slate-600 cursor-not-allowed'
+                  }`}
                 />
               </div>
               <div>
@@ -633,14 +796,34 @@ export const ReservationForm: React.FC = () => {
           <div className="bg-white rounded-xl border border-gray-200 p-5 shadow-sm space-y-4 sticky top-6">
             <h2 className="text-base font-semibold text-gray-900">Résumé</h2>
             <div className="space-y-2.5 text-sm">
+              {selectedStayType && (
+                <div className="flex justify-between">
+                  <span className="text-gray-500">Type de séjour</span>
+                  <span className="font-semibold text-indigo-700">{selectedStayType.name}</span>
+                </div>
+              )}
               <div className="flex justify-between">
-                <span className="text-gray-500">Nombre de jours</span>
-                <span className="font-medium text-gray-900">{billableDays} jour(s)</span>
+                <span className="text-gray-500">
+                  {billing.unitLabel === 'forfait' ? 'Base facturée' : 'Nombre de jours'}
+                </span>
+                <span className="font-medium text-gray-900">
+                  {billableDays} {billing.unitLabel}
+                </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-gray-500">Tarif journalier</span>
+                <span className="text-gray-500">
+                  {billing.unitLabel === 'forfait' ? 'Prix du forfait' : 'Tarif journalier'}
+                </span>
                 <span className="font-medium text-gray-900">{Number(dailyRate).toFixed(2)} USD</span>
               </div>
+              {billing.overtimeHours > 0 && (
+                <div className="flex justify-between text-amber-700">
+                  <span>Dépassement (+{billing.overtimeHours}h)</span>
+                  <span className="font-medium">
+                    +{(billing.overtimeHours * (resolvedRateInfo?.overtimeRate ?? 0)).toFixed(2)} USD
+                  </span>
+                </div>
+              )}
               <div className="border-t border-gray-200 pt-2.5 flex justify-between text-base font-bold">
                 <span className="text-gray-900">Montant total</span>
                 <span className="text-blue-600">{totalAmount.toFixed(2)} USD</span>

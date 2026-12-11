@@ -19,7 +19,7 @@ import { supabase } from '../../lib/supabase'
 import { Reservation, Invoice, Payment, PaymentSchedule, AuditLog } from '../../lib/types'
 import { useAuth } from '../../contexts/AuthContext'
 import {
-  calculateBillableDays,
+  calculateStayBilling,
   checkAvailability,
   checkLateCheckoutConflict,
   checkOverduePayments,
@@ -84,7 +84,7 @@ export const ReservationDetail: React.FC = () => {
       const [resRes, invRes, payRes, schedRes, logRes] = await Promise.all([
         supabase
           .from('reservations')
-          .select('*, apartment:apartments(*), client:clients(*), creator:profiles(full_name)')
+          .select('*, apartment:apartments(*), client:clients(*), creator:profiles(full_name), stay_type:stay_types(*)')
           .eq('id', Number(id))
           .single(),
         supabase
@@ -231,16 +231,45 @@ export const ReservationDetail: React.FC = () => {
     const settings = await getSettings()
     const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
     const actualStart = reservation.check_in_actual || reservation.check_in_planned
+    const stayBillingMeta = reservation.stay_type
+      ? {
+          stayTypeName: reservation.stay_type_name ?? reservation.stay_type.name,
+          billingMode: reservation.stay_type.billing_mode,
+          durationHours: reservation.stay_type.duration_hours,
+          overtimeHourlyRate: Number(reservation.stay_type.overtime_hourly_rate || 0),
+        }
+      : reservation.billing_mode
+      ? {
+          stayTypeName: reservation.stay_type_name ?? null,
+          billingMode: reservation.billing_mode,
+          durationHours: reservation.billing_mode === 'fixed_hours' ? 2 : reservation.billing_mode === 'day_use' ? 10 : 24,
+          overtimeHourlyRate: 0,
+        }
+      : undefined
+
     await syncDraftInvoiceWithStay(
       reservation.id,
       actualStart,
       checkOutActual,
       Number(reservation.daily_rate),
-      rule
+      rule,
+      stayBillingMeta
     )
 
-    const actualDays = calculateBillableDays(actualStart, checkOutActual, rule)
-    const expectedTotal = Number((actualDays * Number(reservation.daily_rate)).toFixed(2))
+    const actualBilling = calculateStayBilling(
+      actualStart,
+      checkOutActual,
+      Number(reservation.daily_rate),
+      stayBillingMeta
+        ? {
+            billing_mode: stayBillingMeta.billingMode,
+            duration_hours: stayBillingMeta.durationHours,
+            overtime_hourly_rate: stayBillingMeta.overtimeHourlyRate,
+          }
+        : null,
+      rule
+    )
+    const expectedTotal = actualBilling.totalAmount
     const issuedInvoices = invoices.filter(
       (inv) => inv.status === 'issued' || inv.status === 'partially_paid'
     )
@@ -336,8 +365,36 @@ export const ReservationDetail: React.FC = () => {
       }
       const settings = await getSettings()
       const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
-      const days = calculateBillableDays(reservation.check_in_planned, newCheckOutIso, rule)
-      const total = days * Number(reservation.daily_rate)
+      const stayBillingMeta = reservation.stay_type
+        ? {
+            stayTypeName: reservation.stay_type_name ?? reservation.stay_type.name,
+            billingMode: reservation.stay_type.billing_mode,
+            durationHours: reservation.stay_type.duration_hours,
+            overtimeHourlyRate: Number(reservation.stay_type.overtime_hourly_rate || 0),
+          }
+        : reservation.billing_mode
+        ? {
+            stayTypeName: reservation.stay_type_name ?? null,
+            billingMode: reservation.billing_mode,
+            durationHours: reservation.billing_mode === 'fixed_hours' ? 2 : reservation.billing_mode === 'day_use' ? 10 : 24,
+            overtimeHourlyRate: 0,
+          }
+        : undefined
+      const billing = calculateStayBilling(
+        reservation.check_in_planned,
+        newCheckOutIso,
+        Number(reservation.daily_rate),
+        stayBillingMeta
+          ? {
+              billing_mode: stayBillingMeta.billingMode,
+              duration_hours: stayBillingMeta.durationHours,
+              overtime_hourly_rate: stayBillingMeta.overtimeHourlyRate,
+            }
+          : null,
+        rule
+      )
+      const days = billing.units
+      const total = billing.totalAmount
       const { error } = await supabase
         .from('reservations')
         .update({
@@ -362,7 +419,8 @@ export const ReservationDetail: React.FC = () => {
         reservation.check_in_actual || reservation.check_in_planned,
         newCheckOutIso,
         Number(reservation.daily_rate),
-        rule
+        rule,
+        stayBillingMeta
       )
 
       await recalculateSchedulesAfterPayment(reservation.id)
@@ -395,13 +453,35 @@ export const ReservationDetail: React.FC = () => {
       const invoiceNumber = await generateInvoiceNumber()
       const checkIn = reservation.check_in_actual || reservation.check_in_planned
       const checkOut = reservation.check_out_actual || reservation.check_out_planned
-      const days = calculateBillableDays(checkIn, checkOut, rule)
-      const total = days * Number(reservation.daily_rate)
+      const stayBillingMeta = reservation.stay_type
+        ? {
+            billing_mode: reservation.stay_type.billing_mode,
+            duration_hours: reservation.stay_type.duration_hours,
+            overtime_hourly_rate: Number(reservation.stay_type.overtime_hourly_rate || 0),
+          }
+        : reservation.billing_mode
+        ? {
+            billing_mode: reservation.billing_mode,
+            duration_hours: reservation.billing_mode === 'fixed_hours' ? 2 : reservation.billing_mode === 'day_use' ? 10 : 24,
+            overtime_hourly_rate: 0,
+          }
+        : null
+      const billing = calculateStayBilling(
+        checkIn,
+        checkOut,
+        Number(reservation.daily_rate),
+        stayBillingMeta,
+        rule
+      )
+      const days = Math.ceil(billing.units)
+      const total = billing.totalAmount
 
       const { error } = await supabase.from('invoices').insert({
         invoice_number: invoiceNumber,
         reservation_id: reservation.id,
         client_id: reservation.client_id,
+        stay_type_name: reservation.stay_type_name ?? reservation.stay_type?.name ?? null,
+        billing_mode: reservation.billing_mode ?? reservation.stay_type?.billing_mode ?? 'daily',
         period_start: checkIn,
         period_end: checkOut,
         daily_rate: reservation.daily_rate,

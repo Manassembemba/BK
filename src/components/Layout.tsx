@@ -14,6 +14,7 @@ import {
   History,
   UserCog,
   Settings,
+  Tag,
   LogOut,
   Menu,
   X,
@@ -47,6 +48,7 @@ export const Layout: React.FC = () => {
 
   const adminLinks = [
     { name: "Journal d'audit", to: '/audit-logs', icon: History, roles: ['admin', 'responsable'] },
+    { name: 'Tarification', to: '/pricing', icon: Tag, roles: ['admin'] },
     { name: 'Utilisateurs', to: '/users', icon: UserCog, roles: ['admin'] },
     { name: 'Paramètres', to: '/settings', icon: Settings, roles: ['admin'] },
   ]

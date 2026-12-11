@@ -30,6 +30,35 @@ export interface Client {
 }
 
 export type ReservationStatus = 'pending' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled'
+export type BillingMode = 'fixed_hours' | 'day_use' | 'daily'
+
+export interface StayType {
+  id: number
+  code: string
+  name: string
+  billing_mode: BillingMode
+  duration_hours: number
+  default_price: number
+  overtime_hourly_rate: number
+  default_start_time: string | null
+  default_end_time: string | null
+  is_active: boolean
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ApartmentStayRate {
+  id: number
+  apartment_id: number
+  stay_type_id: number
+  price: number
+  overtime_hourly_rate: number | null
+  created_at: string
+  updated_at: string
+  apartment?: Apartment
+  stay_type?: StayType
+}
 
 export interface Reservation {
   id: number
@@ -37,6 +66,9 @@ export interface Reservation {
   apartment_id: number
   client_id: number
   created_by: string
+  stay_type_id?: number | null
+  stay_type_name?: string | null
+  billing_mode?: BillingMode
   check_in_planned: string
   check_out_planned: string
   check_in_actual: string | null
@@ -57,6 +89,7 @@ export interface Reservation {
   apartment?: Apartment
   client?: Client
   creator?: Profile
+  stay_type?: StayType
   invoices?: Invoice[]
   payments?: Payment[]
 }
@@ -68,6 +101,8 @@ export interface Invoice {
   invoice_number: string
   reservation_id: number
   client_id: number
+  stay_type_name?: string | null
+  billing_mode?: BillingMode
   period_start: string
   period_end: string
   daily_rate: number
