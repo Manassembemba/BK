@@ -6,12 +6,14 @@ import { fr } from 'date-fns/locale/fr'
 import toast from 'react-hot-toast'
 import { supabase } from '../../lib/supabase'
 import { Client, Reservation, Invoice, Payment } from '../../lib/types'
+import { summarizePaymentsByCurrency, formatUsdWithCdf } from '../../lib/currency'
 import PageHeader from '../../components/ui/PageHeader'
 import StatusBadge from '../../components/ui/StatusBadge'
 
 const idTypeLabels: Record<string, string> = {
   passport: 'Passeport',
   carte_identite: "Carte d'identité",
+  carte_etudiant: "Carte d'étudiant",
   permis_conduire: 'Permis de conduire',
   autre: 'Autre',
 }
@@ -43,7 +45,7 @@ export default function ClientDetail() {
             .order('check_in_planned', { ascending: false }),
           supabase
             .from('invoices')
-            .select('*, payments(amount, is_cancelled)')
+            .select('*, payments(amount, currency_paid, amount_original, exchange_rate, is_cancelled, is_refund)')
             .eq('client_id', id)
             .order('created_at', { ascending: false }),
         ])
@@ -74,9 +76,7 @@ export default function ClientDetail() {
   if (!client) return null
 
   const getPaidAmount = (inv: InvoiceWithPayments) =>
-    (inv.payments || [])
-      .filter((p) => !p.is_cancelled)
-      .reduce((sum, p) => sum + Number(p.amount), 0)
+    summarizePaymentsByCurrency(inv.payments).equivUsd
 
   const totalUnpaid = invoices
     .filter((inv) => !['paid', 'cancelled'].includes(inv.status))
@@ -243,8 +243,8 @@ export default function ClientDetail() {
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {invoices.map((inv) => {
-                  const paid = getPaidAmount(inv)
-                  const balance = Number(inv.total_amount) - paid
+                  const paySum = summarizePaymentsByCurrency(inv.payments)
+                  const balance = Math.max(0, Number(inv.total_amount) - paySum.equivUsd)
                   return (
                     <tr
                       key={inv.id}
@@ -257,9 +257,14 @@ export default function ClientDetail() {
                         {format(parseISO(inv.period_end), 'dd MMM yyyy', { locale: fr })}
                       </td>
                       <td className="py-2 pr-4 text-gray-700">{Number(inv.total_amount).toFixed(2)} USD</td>
-                      <td className="py-2 pr-4 text-green-700 font-medium">{paid.toFixed(2)} USD</td>
+                      <td className="py-2 pr-4 text-green-700 font-medium">
+                        <div>{paySum.primaryLabel}</div>
+                        {paySum.equivLabel && (
+                          <div className="text-[11px] text-gray-500 font-normal">({paySum.equivLabel})</div>
+                        )}
+                      </td>
                       <td className={`py-2 pr-4 font-semibold ${balance > 0 ? 'text-red-600' : 'text-gray-500'}`}>
-                        {balance.toFixed(2)} USD
+                        {balance > 0 ? formatUsdWithCdf(balance) : '0.00 USD'}
                       </td>
                       <td className="py-2">
                         <StatusBadge status={inv.status} />

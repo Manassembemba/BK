@@ -39,6 +39,11 @@ import {
   SmartPaymentFields,
   SmartPaymentValues,
 } from '../../components/SmartPaymentFields'
+import {
+  formatSinglePaymentDisplay,
+  formatUsdWithCdf,
+  summarizePaymentsByCurrency,
+} from '../../lib/currency'
 
 export const ReservationDetail: React.FC = () => {
   const { id } = useParams<{ id: string }>()
@@ -652,15 +657,14 @@ export const ReservationDetail: React.FC = () => {
       setActionLoading(false)
     }
   }
-  const totalPaid = payments
-    .filter((p) => !p.is_cancelled)
-    .reduce((s, p) => s + Number(p.amount), 0)
+  const paymentSummary = summarizePaymentsByCurrency(payments)
+  const totalPaid = paymentSummary.equivUsd
   const activeInvoices = invoices.filter((inv) => inv.status !== 'cancelled')
   const totalDue =
     activeInvoices.length > 0
       ? activeInvoices.reduce((s, inv) => s + Number(inv.total_amount), 0)
       : Number(reservation.total_planned_amount ?? 0)
-  const balance = totalDue - totalPaid
+  const balance = Math.max(0, Number((totalDue - totalPaid).toFixed(2)))
 
   return (
     <div className="space-y-6">
@@ -844,9 +848,20 @@ export const ReservationDetail: React.FC = () => {
               </p>
             </div>
             <div>
+              <p className="text-gray-500">Total encaissé</p>
+              <p className="font-semibold text-emerald-700">
+                {paymentSummary.primaryLabel}
+                {paymentSummary.equivLabel && (
+                  <span className="block text-xs text-gray-500 font-normal">
+                    ({paymentSummary.equivLabel})
+                  </span>
+                )}
+              </p>
+            </div>
+            <div>
               <p className="text-gray-500">Statut paiement</p>
               <p className={`font-semibold ${balance > 0 ? 'text-red-600' : 'text-green-600'}`}>
-                {balance > 0 ? `${balance.toFixed(2)} USD restant` : 'Soldé'}
+                {balance > 0 ? `${formatUsdWithCdf(balance)} restant` : 'Soldé'}
               </p>
             </div>
             {reservation.creator && (
@@ -970,19 +985,25 @@ export const ReservationDetail: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200">
-                {payments.map((pay) => (
-                  <tr key={pay.id} className={pay.is_cancelled ? 'opacity-50 line-through' : ''}>
-                    <td className="px-3 py-2 whitespace-nowrap">
-                      {format(new Date(pay.payment_date), 'dd/MM/yyyy HH:mm', { locale: fr })}
-                    </td>
-                    <td className="px-3 py-2 font-medium">
-                      {Number(pay.amount).toFixed(2)} USD
-                    </td>
-                    <td className="px-3 py-2 capitalize">{pay.payment_method || '-'}</td>
-                    <td className="px-3 py-2">{pay.reference || '-'}</td>
-                    <td className="px-3 py-2">{(pay as any).recorder?.full_name || '-'}</td>
-                  </tr>
-                ))}
+                {payments.map((pay) => {
+                  const disp = formatSinglePaymentDisplay(pay)
+                  return (
+                    <tr key={pay.id} className={pay.is_cancelled ? 'opacity-50 line-through' : ''}>
+                      <td className="px-3 py-2 whitespace-nowrap">
+                        {format(new Date(pay.payment_date), 'dd/MM/yyyy HH:mm', { locale: fr })}
+                      </td>
+                      <td className="px-3 py-2 font-medium">
+                        <div>{disp.primary}</div>
+                        {disp.secondary && (
+                          <div className="text-xs text-gray-500 font-normal">{disp.secondary}</div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2 capitalize">{pay.payment_method || '-'}</td>
+                      <td className="px-3 py-2">{pay.reference || '-'}</td>
+                      <td className="px-3 py-2">{(pay as any).recorder?.full_name || '-'}</td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

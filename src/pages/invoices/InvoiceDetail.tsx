@@ -23,6 +23,11 @@ import {
   SmartPaymentFields,
   SmartPaymentValues,
 } from '../../components/SmartPaymentFields'
+import {
+  formatSinglePaymentDisplay,
+  formatUsdWithCdf,
+  summarizePaymentsByCurrency,
+} from '../../lib/currency'
 
 interface InvoiceDetailData extends Invoice {
   client?: any
@@ -115,12 +120,11 @@ export default function InvoiceDetail() {
     })
   }
 
-  const paidAmount = useMemo(() => {
-    if (!invoice?.payments) return 0
-    return invoice.payments
-      .filter((p) => !p.is_cancelled)
-      .reduce((sum, p) => sum + Number(p.amount || 0), 0)
-  }, [invoice])
+  const paymentSummary = useMemo(
+    () => summarizePaymentsByCurrency(invoice?.payments),
+    [invoice]
+  )
+  const paidAmount = paymentSummary.equivUsd
 
   const remainingBalance = useMemo(() => {
     if (!invoice) return 0
@@ -560,14 +564,21 @@ export default function InvoiceDetail() {
                 {formatMoney(Number(invoice.total_amount))}
               </span>
             </div>
-            <div className="flex justify-between text-green-700">
+            <div className="flex justify-between text-green-700 gap-3">
               <span>Total payé :</span>
-              <span className="font-semibold">{formatMoney(paidAmount)}</span>
+              <span className="font-semibold text-right">
+                {paymentSummary.primaryLabel}
+                {paymentSummary.equivLabel && (
+                  <span className="block text-xs text-gray-500 font-normal">
+                    ({paymentSummary.equivLabel})
+                  </span>
+                )}
+              </span>
             </div>
-            <div className="flex justify-between border-t border-gray-200 pt-2 text-base font-bold">
+            <div className="flex justify-between border-t border-gray-200 pt-2 text-base font-bold gap-3">
               <span>Solde restant :</span>
-              <span className={remainingBalance > 0 ? 'text-red-600' : 'text-gray-900'}>
-                {formatMoney(remainingBalance)}
+              <span className={remainingBalance > 0 ? 'text-red-600 text-right' : 'text-gray-900'}>
+                {remainingBalance > 0 ? formatUsdWithCdf(remainingBalance) : formatMoney(0)}
               </span>
             </div>
           </div>
@@ -599,12 +610,19 @@ export default function InvoiceDetail() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200">
-                {invoice.payments.map((p) => (
-                  <tr key={p.id} className={p.is_cancelled ? 'bg-gray-50 opacity-60' : ''}>
-                    <td className="py-3 px-3">
-                      {format(new Date(p.payment_date), 'dd/MM/yyyy HH:mm', { locale: fr })}
-                    </td>
-                    <td className="py-3 px-3 font-medium">{formatMoney(Number(p.amount))}</td>
+                {invoice.payments.map((p) => {
+                  const disp = formatSinglePaymentDisplay(p)
+                  return (
+                    <tr key={p.id} className={p.is_cancelled ? 'bg-gray-50 opacity-60' : ''}>
+                      <td className="py-3 px-3">
+                        {format(new Date(p.payment_date), 'dd/MM/yyyy HH:mm', { locale: fr })}
+                      </td>
+                      <td className="py-3 px-3 font-medium">
+                        <div>{disp.primary}</div>
+                        {disp.secondary && (
+                          <div className="text-xs text-gray-500 font-normal">{disp.secondary}</div>
+                        )}
+                      </td>
                     <td className="py-3 px-3">{p.payment_method || '-'}</td>
                     <td className="py-3 px-3">{p.reference || '-'}</td>
                     <td className="py-3 px-3">
@@ -628,7 +646,8 @@ export default function InvoiceDetail() {
                       )}
                     </td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
           </div>

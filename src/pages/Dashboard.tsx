@@ -36,6 +36,10 @@ import {
   SmartPaymentFields,
   SmartPaymentValues,
 } from '../components/SmartPaymentFields'
+import {
+  formatUsdWithCdf,
+  summarizePaymentsByCurrency,
+} from '../lib/currency'
 
 const alertTypeLabels: Record<string, { label: string; color: string }> = {
   overdue_payment: { label: 'Impayé', color: 'bg-red-100 text-red-800 border-red-200' },
@@ -55,6 +59,7 @@ export const Dashboard: React.FC = () => {
   const [activeStays, setActiveStays] = useState<Reservation[]>([])
   const [recentAlerts, setRecentAlerts] = useState<Alert[]>([])
   const [partialRule, setPartialRule] = useState<PartialDayRule>('full')
+  const [exchangeRate, setExchangeRate] = useState<number>(2850)
 
   // Quick extend modal (+24H / N jours)
   const [extendTarget, setExtendTarget] = useState<Reservation | null>(null)
@@ -79,6 +84,7 @@ export const Dashboard: React.FC = () => {
       await checkOverduePayments()
       const settings = await getSettings()
       setPartialRule((settings.partial_day_rule as PartialDayRule) || 'full')
+      setExchangeRate(Math.max(1, Number(settings.exchange_rate_usd_cdf || 2850)))
       const now = new Date()
       const todayStart = startOfDay(now).toISOString()
       const todayEnd = endOfDay(now).toISOString()
@@ -130,7 +136,7 @@ export const Dashboard: React.FC = () => {
         supabase
           .from('reservations')
           .select(
-            '*, apartment:apartments(name), client:clients(full_name, phone), stay_type:stay_types(*), payments(amount, is_cancelled, is_refund)'
+            '*, apartment:apartments(name), client:clients(full_name, phone), stay_type:stay_types(*), payments(amount, currency_paid, amount_original, exchange_rate, is_cancelled, is_refund)'
           )
           .eq('status', 'in_progress')
           .order('check_out_planned', { ascending: true }),
@@ -220,12 +226,8 @@ export const Dashboard: React.FC = () => {
           partialRule
         )
 
-        const netPaid = (res.payments ?? [])
-          .filter((p) => !p.is_cancelled)
-          .reduce(
-            (sum, p) => (p.is_refund ? sum - Math.abs(Number(p.amount)) : sum + Number(p.amount)),
-            0
-          )
+        const paySummary = summarizePaymentsByCurrency(res.payments)
+        const netPaid = paySummary.equivUsd
 
         const totalDueNow = Math.max(Number(res.total_planned_amount || 0), billingNow.totalAmount)
         const balanceDueNow = Math.max(0, Number((totalDueNow - netPaid).toFixed(2)))
@@ -242,6 +244,7 @@ export const Dashboard: React.FC = () => {
           unitLabel: billingNow.unitLabel,
           totalDueNow,
           netPaid,
+          paySummary,
           balanceDueNow,
         }
       })
@@ -485,7 +488,7 @@ export const Dashboard: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-200">
-                {activeStayRows.map(({ res, isOverdue, isDueToday, overdueHours, totalDueNow, netPaid, balanceDueNow }) => (
+                {activeStayRows.map(({ res, isOverdue, isDueToday, overdueHours, totalDueNow, paySummary, balanceDueNow }) => (
                   <tr
                     key={res.id}
                     className={isOverdue ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-gray-50'}
@@ -528,11 +531,18 @@ export const Dashboard: React.FC = () => {
                       {totalDueNow.toFixed(2)} USD
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums text-emerald-700 font-medium">
-                      {netPaid.toFixed(2)} USD
+                      <div>{paySummary.primaryLabel}</div>
+                      {paySummary.equivLabel && (
+                        <div className="text-[11px] text-gray-500 font-normal">
+                          ({paySummary.equivLabel})
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums font-bold">
                       {balanceDueNow > 0 ? (
-                        <span className="text-rose-600">{balanceDueNow.toFixed(2)} USD</span>
+                        <span className="text-rose-600">
+                          {formatUsdWithCdf(balanceDueNow, exchangeRate)}
+                        </span>
                       ) : (
                         <span className="text-emerald-600">Soldé</span>
                       )}

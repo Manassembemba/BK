@@ -16,6 +16,7 @@ import {
   SmartPaymentFields,
   SmartPaymentValues,
 } from '../../components/SmartPaymentFields'
+import { formatSinglePaymentDisplay } from '../../lib/currency'
 
 interface PaymentRow extends Payment {
   client_name?: string
@@ -368,18 +369,19 @@ export default function PaymentList() {
       header: 'Montant',
       accessor: 'amount',
       sortable: true,
-      render: (row) => (
-        <div>
-          <span className={`font-semibold ${row.is_cancelled ? 'line-through text-gray-400' : 'text-gray-900'}`}>
-            {formatMoney(Number(row.amount))}
-          </span>
-          {row.currency_paid === 'CDF' && row.amount_original && (
-            <span className="block text-xs text-emerald-700">
-              {Number(row.amount_original).toLocaleString('fr-FR')} CDF (taux {row.exchange_rate})
+      render: (row) => {
+        const disp = formatSinglePaymentDisplay(row)
+        return (
+          <div>
+            <span className={`font-semibold ${row.is_cancelled ? 'line-through text-gray-400' : 'text-gray-900'}`}>
+              {disp.primary}
             </span>
-          )}
-        </div>
-      ),
+            {disp.secondary && (
+              <span className="block text-xs text-emerald-700">{disp.secondary}</span>
+            )}
+          </div>
+        )
+      },
     },
     { header: 'Méthode', accessor: 'payment_method', sortable: true, render: (row) => row.payment_method || '-' },
     { header: 'Référence', accessor: 'reference', render: (row) => row.reference || '-' },

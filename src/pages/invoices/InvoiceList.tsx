@@ -6,12 +6,14 @@ import { Eye, FileText } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { supabase } from '../../lib/supabase'
 import { Invoice, InvoiceStatus } from '../../lib/types'
+import { PaymentCurrencySummary, summarizePaymentsByCurrency, formatUsdWithCdf } from '../../lib/currency'
 import PageHeader from '../../components/ui/PageHeader'
 import DataTable, { Column } from '../../components/ui/DataTable'
 import StatusBadge from '../../components/ui/StatusBadge'
 
 interface InvoiceRow extends Invoice {
   paid_amount: number
+  paid_summary: PaymentCurrencySummary
   balance: number
 }
 
@@ -35,20 +37,20 @@ export default function InvoiceList() {
     try {
       const { data, error } = await supabase
         .from('invoices')
-        .select('*, client:clients(full_name), reservation:reservations(reservation_number, currency), payments(amount, is_cancelled)')
+        .select('*, client:clients(full_name), reservation:reservations(reservation_number, currency), payments(amount, currency_paid, amount_original, exchange_rate, is_cancelled, is_refund)')
         .order('created_at', { ascending: false })
 
       if (error) throw error
 
       const enriched: InvoiceRow[] = (data || []).map((inv: any) => {
-        const paid = (inv.payments || [])
-          .filter((p: { amount: number; is_cancelled: boolean }) => !p.is_cancelled)
-          .reduce((sum: number, p: { amount: number }) => sum + Number(p.amount || 0), 0)
+        const paid_summary = summarizePaymentsByCurrency(inv.payments)
+        const paid = paid_summary.equivUsd
         const total = Number(inv.total_amount || 0)
         return {
           ...inv,
           paid_amount: paid,
-          balance: Math.max(0, total - paid),
+          paid_summary,
+          balance: Math.max(0, Number((total - paid).toFixed(2))),
         }
       })
 
@@ -118,9 +120,14 @@ export default function InvoiceList() {
       accessor: 'paid_amount',
       sortable: true,
       render: (row) => (
-        <span className="text-green-700 font-medium">
-          {formatMoney(row.paid_amount, row.reservation?.currency || 'USD')}
-        </span>
+        <div className="text-green-700 font-medium">
+          <div>{row.paid_summary.primaryLabel}</div>
+          {row.paid_summary.equivLabel && (
+            <div className="text-[11px] text-gray-500 font-normal">
+              ({row.paid_summary.equivLabel})
+            </div>
+          )}
+        </div>
       ),
     },
     {
@@ -129,7 +136,9 @@ export default function InvoiceList() {
       sortable: true,
       render: (row) => (
         <span className={row.balance > 0 ? 'text-red-600 font-medium' : 'text-gray-500'}>
-          {formatMoney(row.balance, row.reservation?.currency || 'USD')}
+          {row.balance > 0
+            ? formatUsdWithCdf(row.balance)
+            : formatMoney(0, row.reservation?.currency || 'USD')}
         </span>
       ),
     },
