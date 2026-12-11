@@ -79,6 +79,10 @@ export default function ClientForm() {
       toast.error("Le nom complet est obligatoire.")
       return
     }
+    if (!formData.phone.trim()) {
+      toast.error("Le numéro de téléphone est obligatoire.")
+      return
+    }
 
     setSubmitting(true)
     try {
@@ -180,11 +184,12 @@ export default function ClientForm() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
-              Téléphone
+              Téléphone *
             </label>
             <input
               type="tel"
               name="phone"
+              required
               value={formData.phone}
               onChange={handleChange}
               placeholder="+243 XXX XXX XXX"
@@ -219,8 +224,9 @@ export default function ClientForm() {
               className="w-full px-3.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             >
               <option value="">— Sélectionner —</option>
-              <option value="passport">Passeport</option>
               <option value="carte_identite">Carte d'identité nationale</option>
+              <option value="carte_etudiant">Carte d'étudiant</option>
+              <option value="passport">Passeport</option>
               <option value="permis_conduire">Permis de conduire</option>
               <option value="autre">Autre document</option>
             </select>

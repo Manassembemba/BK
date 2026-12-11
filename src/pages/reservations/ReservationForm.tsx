@@ -111,6 +111,8 @@ export const ReservationForm: React.FC = () => {
   const [newClientName, setNewClientName] = useState('')
   const [newClientPhone, setNewClientPhone] = useState('')
   const [newClientEmail, setNewClientEmail] = useState('')
+  const [newClientIdType, setNewClientIdType] = useState('')
+  const [newClientIdNumber, setNewClientIdNumber] = useState('')
   const [creatingClient, setCreatingClient] = useState(false)
 
   useEffect(() => {
@@ -306,14 +308,20 @@ export const ReservationForm: React.FC = () => {
       toast.error('Le nom complet du client est requis')
       return
     }
+    if (!newClientPhone.trim()) {
+      toast.error('Le numéro de téléphone du client est requis')
+      return
+    }
     try {
       setCreatingClient(true)
       const { data, error } = await supabase
         .from('clients')
         .insert({
           full_name: newClientName.trim(),
-          phone: newClientPhone.trim() || null,
+          phone: newClientPhone.trim(),
           email: newClientEmail.trim() || null,
+          id_type: newClientIdType || null,
+          id_number: newClientIdNumber.trim() || null,
         })
         .select()
         .single()
@@ -326,6 +334,8 @@ export const ReservationForm: React.FC = () => {
       setNewClientName('')
       setNewClientPhone('')
       setNewClientEmail('')
+      setNewClientIdType('')
+      setNewClientIdNumber('')
       toast.success('Client créé et sélectionné')
     } catch (error: any) {
       toast.error(error.message || 'Erreur lors de la création du client')
@@ -697,17 +707,38 @@ export const ReservationForm: React.FC = () => {
                     className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
                   />
                   <input
-                    type="text"
-                    placeholder="Téléphone"
+                    type="tel"
+                    placeholder="Téléphone *"
                     value={newClientPhone}
                     onChange={(e) => setNewClientPhone(e.target.value)}
                     className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
                   />
                   <input
                     type="email"
-                    placeholder="Email"
+                    placeholder="Email (optionnel)"
                     value={newClientEmail}
                     onChange={(e) => setNewClientEmail(e.target.value)}
+                    className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <select
+                    value={newClientIdType}
+                    onChange={(e) => setNewClientIdType(e.target.value)}
+                    className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
+                  >
+                    <option value="">Type de pièce d&apos;identité (optionnel)</option>
+                    <option value="carte_identite">Carte d&apos;identité nationale</option>
+                    <option value="carte_etudiant">Carte d&apos;étudiant</option>
+                    <option value="passport">Passeport</option>
+                    <option value="permis_conduire">Permis de conduire</option>
+                    <option value="autre">Autre document</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="N° de pièce d'identité (optionnel)"
+                    value={newClientIdNumber}
+                    onChange={(e) => setNewClientIdNumber(e.target.value)}
                     className="px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white"
                   />
                 </div>
