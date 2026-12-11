@@ -87,7 +87,7 @@ export const CalendarPage: React.FC = () => {
     try {
       setLoading(true)
       const [aptRes, resRes] = await Promise.all([
-        supabase.from('apartments').select('*').order('name'),
+        supabase.from('apartments').select('*').neq('status', 'disabled').order('name'),
         supabase
           .from('reservations')
           .select('*, apartment:apartments(name), client:clients(full_name)')

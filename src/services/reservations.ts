@@ -261,6 +261,47 @@ export async function recalculateSchedulesAfterPayment(reservationId: number): P
       .eq('alert_type', 'overdue_payment')
       .eq('is_resolved', false)
   }
+
+  // Résoudre aussi les alertes de retard globales (sans schedule_entry_id) si le séjour est soldé
+  const { data: resData } = await supabase
+    .from('reservations')
+    .select('id, check_in_actual, check_in_planned, check_out_planned, daily_rate, total_planned_amount, billing_mode, stay_type:stay_types(*)')
+    .eq('id', reservationId)
+    .single()
+
+  if (resData) {
+    const netPaid = (payments ?? [])
+      .filter((p) => !p.is_cancelled)
+      .reduce((sum, p) => {
+        const amt = Number(p.amount)
+        return p.is_refund ? sum - Math.abs(amt) : sum + amt
+      }, 0)
+
+    const settings = await getSettings()
+    const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
+    const startIso = resData.check_in_actual || resData.check_in_planned
+    const nowIso = new Date().toISOString()
+    const effectiveEnd =
+      new Date(nowIso) > new Date(resData.check_out_planned) ? nowIso : resData.check_out_planned
+    const st = Array.isArray(resData.stay_type) ? resData.stay_type[0] : resData.stay_type
+    const billing = calculateStayBilling(
+      startIso,
+      effectiveEnd,
+      Number(resData.daily_rate),
+      st ?? (resData.billing_mode ? { billing_mode: resData.billing_mode, duration_hours: 24, overtime_hourly_rate: 0 } : null),
+      rule
+    )
+    const dueNow = Math.max(Number(resData.total_planned_amount || 0), billing.totalAmount)
+    if (netPaid >= dueNow - 0.01) {
+      await supabase
+        .from('alerts')
+        .update({ is_resolved: true, resolved_at: new Date().toISOString() })
+        .eq('reservation_id', reservationId)
+        .is('schedule_entry_id', null)
+        .eq('alert_type', 'overdue_payment')
+        .eq('is_resolved', false)
+    }
+  }
 }
 
 /**
@@ -322,12 +363,13 @@ export async function syncDraftInvoiceWithStay(
  * Vérifie les échéances dépassées et génère une alerte par échéance impayée (sans doublon).
  */
 export async function checkOverduePayments(reservationId?: number): Promise<void> {
-  const now = new Date().toISOString()
+  const now = new Date()
+  const nowIso = now.toISOString()
 
   let query = supabase
     .from('payment_schedules')
     .select('*, reservation:reservations!inner(id, long_stay_tracking, status)')
-    .lt('due_date', now)
+    .lt('due_date', nowIso)
     .in('status', ['pending', 'partially_paid'])
     .eq('reservation.long_stay_tracking', true)
     .in('reservation.status', ['confirmed', 'in_progress'])
@@ -337,33 +379,94 @@ export async function checkOverduePayments(reservationId?: number): Promise<void
   }
 
   const { data: schedules, error: schedError } = await query
-  if (schedError || !schedules || schedules.length === 0) return
+  if (!schedError && schedules && schedules.length > 0) {
+    for (const sched of schedules) {
+      if (Number(sched.amount_paid) < Number(sched.amount_due)) {
+        await supabase
+          .from('payment_schedules')
+          .update({ status: 'overdue' })
+          .eq('id', sched.id)
 
-  for (const sched of schedules) {
-    if (Number(sched.amount_paid) < Number(sched.amount_due)) {
-      await supabase
-        .from('payment_schedules')
-        .update({ status: 'overdue' })
-        .eq('id', sched.id)
+        const { data: existingAlerts } = await supabase
+          .from('alerts')
+          .select('id')
+          .eq('schedule_entry_id', sched.id)
+          .eq('alert_type', 'overdue_payment')
+          .limit(1)
 
-      const { data: existingAlerts } = await supabase
-        .from('alerts')
-        .select('id')
-        .eq('schedule_entry_id', sched.id)
-        .eq('alert_type', 'overdue_payment')
-        .limit(1)
-
-      if (!existingAlerts || existingAlerts.length === 0) {
-        await supabase.from('alerts').insert({
-          reservation_id: sched.reservation_id,
-          schedule_entry_id: sched.id,
-          alert_type: 'overdue_payment',
-          message: `Échéance du ${format(new Date(sched.due_date), 'dd/MM/yyyy')} impayée (${(
-            Number(sched.amount_due) - Number(sched.amount_paid)
-          ).toFixed(2)} USD restant)`,
-          is_resolved: false,
-        })
+        if (!existingAlerts || existingAlerts.length === 0) {
+          await supabase.from('alerts').insert({
+            reservation_id: sched.reservation_id,
+            schedule_entry_id: sched.id,
+            alert_type: 'overdue_payment',
+            message: `Échéance du ${format(new Date(sched.due_date), 'dd/MM/yyyy')} impayée (${(
+              Number(sched.amount_due) - Number(sched.amount_paid)
+            ).toFixed(2)} USD restant)`,
+            is_resolved: false,
+          })
+        }
       }
+    }
+  }
+
+  // Vérifier également les séjours en cours dont la sortie prévue est dépassée (client n'ayant pas libéré)
+  let activeQuery = supabase
+    .from('reservations')
+    .select(
+      'id, reservation_number, check_in_actual, check_in_planned, check_out_planned, daily_rate, billing_mode, stay_type:stay_types(*), payments(amount, is_cancelled, is_refund), client:clients(full_name), apartment:apartments(name)'
+    )
+    .eq('status', 'in_progress')
+    .lt('check_out_planned', nowIso)
+
+  if (reservationId) {
+    activeQuery = activeQuery.eq('id', reservationId)
+  }
+
+  const { data: overdueStays } = await activeQuery
+  if (!overdueStays || overdueStays.length === 0) return
+
+  const settings = await getSettings()
+  const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
+
+  for (const stay of overdueStays as any[]) {
+    const startIso = stay.check_in_actual || stay.check_in_planned
+    const st = Array.isArray(stay.stay_type) ? stay.stay_type[0] : stay.stay_type
+    const billing = calculateStayBilling(
+      startIso,
+      nowIso,
+      Number(stay.daily_rate),
+      st ?? (stay.billing_mode ? { billing_mode: stay.billing_mode, duration_hours: 24, overtime_hourly_rate: 0 } : null),
+      rule
+    )
+    const netPaid = (stay.payments || [])
+      .filter((p: any) => !p.is_cancelled)
+      .reduce((s: number, p: any) => (p.is_refund ? s - Math.abs(Number(p.amount)) : s + Number(p.amount)), 0)
+
+    const balanceDue = Number((billing.totalAmount - netPaid).toFixed(2))
+    if (balanceDue <= 0.01) continue
+
+    const { data: existingStayAlert } = await supabase
+      .from('alerts')
+      .select('id')
+      .eq('reservation_id', stay.id)
+      .is('schedule_entry_id', null)
+      .eq('alert_type', 'overdue_payment')
+      .eq('is_resolved', false)
+      .limit(1)
+
+    if (!existingStayAlert || existingStayAlert.length === 0) {
+      const aptName = stay.apartment?.name || 'Appartement'
+      const clientName = stay.client?.full_name || 'Client'
+      await supabase.from('alerts').insert({
+        reservation_id: stay.id,
+        schedule_entry_id: null,
+        alert_type: 'overdue_payment',
+        message: `${stay.reservation_number} (${aptName} — ${clientName}) non libéré après le ${format(
+          new Date(stay.check_out_planned),
+          'dd/MM/yyyy HH:mm'
+        )} : ${balanceDue.toFixed(2)} USD dû à ce jour.`,
+        is_resolved: false,
+      })
     }
   }
 }

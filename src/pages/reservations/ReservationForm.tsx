@@ -69,7 +69,8 @@ export const ReservationForm: React.FC = () => {
   // Form fields
   const [checkIn, setCheckIn] = useState<string>(() => {
     const dateParam = searchParams.get('date')
-    return dateParam ? `${dateParam}T14:00` : ''
+    if (dateParam) return `${dateParam}T14:00`
+    return isEdit ? '' : format(new Date(), "yyyy-MM-dd'T'HH:mm")
   })
   const [checkOut, setCheckOut] = useState<string>(() => {
     const dateParam = searchParams.get('date')
@@ -77,6 +78,10 @@ export const ReservationForm: React.FC = () => {
       const next = new Date(dateParam)
       next.setDate(next.getDate() + 1)
       return `${format(next, 'yyyy-MM-dd')}T12:00`
+    }
+    if (!isEdit) {
+      const next = new Date(Date.now() + 24 * 60 * 60 * 1000)
+      return format(next, "yyyy-MM-dd'T'HH:mm")
     }
     return ''
   })
@@ -88,7 +93,7 @@ export const ReservationForm: React.FC = () => {
   const [dailyRate, setDailyRate] = useState<number>(10)
   const [paymentTerms, setPaymentTerms] = useState<string>('')
   const [notes, setNotes] = useState<string>('')
-  const [status, setStatus] = useState<'pending' | 'confirmed'>('pending')
+  const [status, setStatus] = useState<'pending' | 'confirmed' | 'in_progress'>('confirmed')
 
   // Immediate dual-currency payment (create mode)
   const [collectNow, setCollectNow] = useState(false)
@@ -143,6 +148,12 @@ export const ReservationForm: React.FC = () => {
             setSelectedStayTypeId(initialType.id)
             const resolved = resolveStayRate(initialType, selectedApartmentId, aptRatesData)
             setDailyRate(resolved.price)
+            if (!searchParams.get('date')) {
+              const nowLocal = format(new Date(), "yyyy-MM-dd'T'HH:mm")
+              setCheckIn(nowLocal)
+              const autoOut = computeDefaultCheckOut(nowLocal, initialType)
+              if (autoOut) setCheckOut(autoOut)
+            }
           } else {
             setDailyRate(rate)
           }
@@ -174,7 +185,13 @@ export const ReservationForm: React.FC = () => {
             setDailyRate(Number(resData.daily_rate))
             setPaymentTerms(resData.payment_terms || '')
             setNotes(resData.notes || '')
-            setStatus(resData.status === 'confirmed' ? 'confirmed' : 'pending')
+            setStatus(
+              resData.status === 'in_progress'
+                ? 'in_progress'
+                : resData.status === 'confirmed'
+                ? 'confirmed'
+                : 'pending'
+            )
           }
         }
       } catch (error: any) {
@@ -453,6 +470,7 @@ export const ReservationForm: React.FC = () => {
             billing_mode: selectedStayType?.billing_mode ?? 'daily',
             check_in_planned: checkInIso,
             check_out_planned: checkOutIso,
+            ...(status === 'in_progress' ? { check_in_actual: new Date().toISOString() } : {}),
             daily_rate: dailyRate || defaultRate,
             currency: 'USD',
             billable_days: billableDays,
@@ -468,7 +486,7 @@ export const ReservationForm: React.FC = () => {
 
         if (error) throw error
 
-        if (isLongStay && status === 'confirmed') {
+        if (isLongStay && (status === 'confirmed' || status === 'in_progress')) {
           await generatePaymentSchedule(inserted.id, checkInIso, checkOutIso, dailyRate, partialRule)
         }
 
@@ -826,11 +844,16 @@ export const ReservationForm: React.FC = () => {
                 <label className="block text-sm font-medium text-gray-700 mb-1">Statut</label>
                 <select
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as 'pending' | 'confirmed')}
+                  onChange={(e) =>
+                    setStatus(e.target.value as 'pending' | 'confirmed' | 'in_progress')
+                  }
                   className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="pending">En attente</option>
                   <option value="confirmed">Confirmée</option>
+                  {!isEdit && (
+                    <option value="in_progress">En cours (Check-in immédiat au comptoir)</option>
+                  )}
                 </select>
               </div>
             </div>
@@ -876,7 +899,13 @@ export const ReservationForm: React.FC = () => {
                   <input
                     type="checkbox"
                     checked={collectNow}
-                    onChange={(e) => setCollectNow(e.target.checked)}
+                    onChange={(e) => {
+                      const checked = e.target.checked
+                      setCollectNow(checked)
+                      if (checked && status === 'pending') {
+                        setStatus('confirmed')
+                      }
+                    }}
                     className="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
                   />
                   Encaisser maintenant

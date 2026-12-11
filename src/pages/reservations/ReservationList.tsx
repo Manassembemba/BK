@@ -82,7 +82,16 @@ export const ReservationList: React.FC = () => {
       header: 'Appartement',
       accessor: 'apartment.name',
       sortable: true,
-      render: (row) => row.apartment?.name || '-',
+      render: (row) => (
+        <div>
+          <span className="font-medium text-gray-900">{row.apartment?.name || '-'}</span>
+          {row.stay_type_name && (
+            <span className="ml-2 inline-block text-[11px] font-medium px-2 py-0.5 rounded bg-indigo-50 text-indigo-700">
+              {row.stay_type_name}
+            </span>
+          )}
+        </div>
+      ),
     },
     {
       header: 'Arrivée',

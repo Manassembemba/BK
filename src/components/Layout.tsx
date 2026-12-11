@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom'
 import {
   Building2,
@@ -16,17 +16,46 @@ import {
   UserCog,
   Settings,
   Tag,
+  Plus,
   LogOut,
   Menu,
   X,
   User as UserIcon,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+import { supabase } from '../lib/supabase'
 
 export const Layout: React.FC = () => {
   const { profile, user, signOut } = useAuth()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [alertsCount, setAlertsCount] = useState(0)
   const navigate = useNavigate()
+
+  useEffect(() => {
+    const fetchAlertsCount = async () => {
+      const { count } = await supabase
+        .from('alerts')
+        .select('*', { count: 'exact', head: true })
+        .eq('is_resolved', false)
+      setAlertsCount(count ?? 0)
+    }
+
+    fetchAlertsCount()
+    const channel = supabase
+      .channel('layout-alerts-count')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'gestappart', table: 'alerts' },
+        () => {
+          fetchAlertsCount()
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [])
 
   const handleSignOut = async () => {
     await signOut()
@@ -81,11 +110,21 @@ export const Layout: React.FC = () => {
 
       {/* Nav Links */}
       <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1">
+        <Link
+          to="/reservations/new"
+          onClick={() => setMobileMenuOpen(false)}
+          className="mb-4 flex items-center justify-center gap-2 w-full px-3 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold rounded-xl shadow-sm transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Nouvelle réservation</span>
+        </Link>
+
         <div className="text-xs font-semibold text-slate-400 px-3 uppercase tracking-wider mb-2">
           Navigation
         </div>
         {navLinks.map((item) => {
           const Icon = item.icon
+          const showAlertBadge = item.to === '/alerts' && alertsCount > 0
           return (
             <NavLink
               key={item.to}
@@ -95,7 +134,12 @@ export const Layout: React.FC = () => {
               className={navItemClass}
             >
               <Icon className="w-5 h-5 flex-shrink-0" />
-              <span>{item.name}</span>
+              <span className="flex-1">{item.name}</span>
+              {showAlertBadge && (
+                <span className="ml-auto inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 text-[11px] font-bold rounded-full bg-rose-500 text-white">
+                  {alertsCount}
+                </span>
+              )}
             </NavLink>
           )
         })}
