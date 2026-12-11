@@ -22,6 +22,7 @@ import { Reservation, ReservationStatus, Apartment, Client } from '../../lib/typ
 import PageHeader from '../../components/ui/PageHeader'
 import DataTable, { Column } from '../../components/ui/DataTable'
 import StatusBadge from '../../components/ui/StatusBadge'
+import DateQuickFilters from '../../components/ui/DateQuickFilters'
 
 const STATUS_LABELS: Record<ReservationStatus, string> = {
   pending: 'En attente',
@@ -78,7 +79,7 @@ export default function ReservationReport() {
             .from('reservations')
             .select('*, client:clients(full_name, phone), apartment:apartments(name)')
             .gte('check_in_planned', dateFrom)
-            .lte('check_in_planned', dateTo)
+            .lte('check_in_planned', `${dateTo}T23:59:59`)
             .order('check_in_planned', { ascending: false }),
           supabase.from('apartments').select('id, name').order('name'),
         ])
@@ -188,7 +189,16 @@ export default function ReservationReport() {
       />
 
       {/* Filters */}
-      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 flex flex-wrap gap-4 items-end">
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 space-y-3">
+        <DateQuickFilters
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from)
+            setDateTo(to)
+          }}
+        />
+        <div className="flex flex-wrap gap-4 items-end">
         <div>
           <label className="block text-xs font-medium text-gray-500 mb-1">Du</label>
           <input
@@ -240,6 +250,7 @@ export default function ReservationReport() {
             placeholder="Nom du client..."
             className="px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
+        </div>
         </div>
       </div>
 

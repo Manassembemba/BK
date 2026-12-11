@@ -11,6 +11,7 @@ import PageHeader from '../../components/ui/PageHeader'
 import DataTable, { Column } from '../../components/ui/DataTable'
 import StatusBadge from '../../components/ui/StatusBadge'
 import Modal from '../../components/ui/Modal'
+import DateQuickFilters from '../../components/ui/DateQuickFilters'
 import {
   buildPaymentPayloads,
   SmartPaymentFields,
@@ -432,7 +433,17 @@ export default function PaymentList() {
       />
 
       {/* Filters */}
-      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 flex flex-wrap gap-4 items-end">
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 space-y-3">
+        <DateQuickFilters
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from)
+            setDateTo(to)
+          }}
+          allowAll
+        />
+        <div className="flex flex-wrap gap-4 items-end">
         <div>
           <label className="block text-xs font-medium text-gray-500 mb-1">Du</label>
           <input
@@ -490,6 +501,7 @@ export default function PaymentList() {
             Réinitialiser
           </button>
         )}
+        </div>
       </div>
 
       <DataTable

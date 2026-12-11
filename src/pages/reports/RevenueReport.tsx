@@ -18,6 +18,7 @@ import { supabase } from '../../lib/supabase'
 import { Apartment } from '../../lib/types'
 import PageHeader from '../../components/ui/PageHeader'
 import StatsCard from '../../components/ui/StatsCard'
+import DateQuickFilters from '../../components/ui/DateQuickFilters'
 
 interface RevenueRow {
   apartment_id: number
@@ -154,7 +155,16 @@ export default function RevenueReport() {
       />
 
       {/* Filters */}
-      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 flex flex-wrap gap-4 items-end">
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 space-y-3">
+        <DateQuickFilters
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from)
+            setDateTo(to)
+          }}
+        />
+        <div className="flex flex-wrap gap-4 items-end">
         <div>
           <label className="block text-xs font-medium text-gray-500 mb-1">Du</label>
           <input
@@ -185,6 +195,7 @@ export default function RevenueReport() {
               <option key={a.id} value={a.id}>{a.name}</option>
             ))}
           </select>
+        </div>
         </div>
       </div>
 

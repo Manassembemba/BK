@@ -9,6 +9,7 @@ import { Apartment, Reservation } from '../../lib/types'
 import PageHeader from '../../components/ui/PageHeader'
 import DataTable, { Column } from '../../components/ui/DataTable'
 import StatusBadge from '../../components/ui/StatusBadge'
+import DateQuickFilters from '../../components/ui/DateQuickFilters'
 
 export const ReservationList: React.FC = () => {
   const navigate = useNavigate()
@@ -217,6 +218,17 @@ export const ReservationList: React.FC = () => {
               className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
+        </div>
+        <div className="pt-3 border-t border-gray-100">
+          <DateQuickFilters
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            onChange={(from, to) => {
+              setDateFrom(from)
+              setDateTo(to)
+            }}
+            allowAll
+          />
         </div>
       </div>
 

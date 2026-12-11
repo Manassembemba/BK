@@ -26,6 +26,7 @@ import {
 import { supabase } from '../../lib/supabase'
 import { Apartment, Reservation } from '../../lib/types'
 import PageHeader from '../../components/ui/PageHeader'
+import DateQuickFilters from '../../components/ui/DateQuickFilters'
 
 interface OccupancyRow {
   apartment_id: number
@@ -74,7 +75,7 @@ export default function OccupationReport() {
             .from('reservations')
             .select('*, apartment:apartments(*)')
             .not('status', 'eq', 'cancelled')
-            .lte('check_in_planned', dateTo)
+            .lte('check_in_planned', `${dateTo}T23:59:59`)
             .gte('check_out_planned', dateFrom),
         ])
         setApartments(apts || [])
@@ -171,7 +172,16 @@ export default function OccupationReport() {
       />
 
       {/* Filters */}
-      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 flex flex-wrap gap-4 items-end">
+      <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 space-y-3">
+        <DateQuickFilters
+          dateFrom={dateFrom}
+          dateTo={dateTo}
+          onChange={(from, to) => {
+            setDateFrom(from)
+            setDateTo(to)
+          }}
+        />
+        <div className="flex flex-wrap gap-4 items-end">
         <div>
           <label className="block text-xs font-medium text-gray-500 mb-1">Début de période</label>
           <input
@@ -202,6 +212,7 @@ export default function OccupationReport() {
               <option key={a.id} value={a.id}>{a.name}</option>
             ))}
           </select>
+        </div>
         </div>
       </div>
 

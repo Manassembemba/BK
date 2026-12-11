@@ -19,6 +19,7 @@ import { CashCurrency, CashMovement } from '../../lib/types'
 import { useAuth } from '../../contexts/AuthContext'
 import PageHeader from '../../components/ui/PageHeader'
 import Modal from '../../components/ui/Modal'
+import DateQuickFilters from '../../components/ui/DateQuickFilters'
 
 interface LedgerEntry {
   key: string
@@ -432,7 +433,16 @@ export default function CashRegistersPage() {
           <option value="electronic">Mobile Money / Banque / Carte</option>
         </select>
 
-        <div className="flex items-center gap-2 ml-auto text-xs">
+        <div className="flex flex-wrap items-center gap-2 ml-auto text-xs">
+          <DateQuickFilters
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            onChange={(from, to) => {
+              setDateFrom(from)
+              setDateTo(to)
+            }}
+            allowAll
+          />
           <span className="text-slate-500">Du</span>
           <input
             type="date"
