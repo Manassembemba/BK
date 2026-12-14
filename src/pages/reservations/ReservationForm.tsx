@@ -16,6 +16,7 @@ import {
 import toast from 'react-hot-toast'
 import { supabase } from '../../lib/supabase'
 import { Apartment, ApartmentStayRate, Client, StayType } from '../../lib/types'
+import { convertToUsd, formatCdf, formatUsd } from '../../lib/currency'
 import { useAuth } from '../../contexts/AuthContext'
 import {
   calculateStayBilling,
@@ -102,6 +103,7 @@ export const ReservationForm: React.FC = () => {
     cdfAmount: '',
     exchangeRate: 2850,
   })
+  const [exchangeRateUsdCdf, setExchangeRateUsdCdf] = useState(2850)
   const [paymentMethod, setPaymentMethod] = useState('Espèces')
   const [paymentRef, setPaymentRef] = useState('')
 
@@ -131,9 +133,12 @@ export const ReservationForm: React.FC = () => {
         ])
 
         const rate = Number(settings.default_daily_rate || '10')
+        const fxRateRaw = Number(settings.exchange_rate_usd_cdf || '2850')
+        const fxRate = Number.isFinite(fxRateRaw) && fxRateRaw > 0 ? fxRateRaw : 2850
         const threshold = Number(settings.long_stay_threshold || settings.long_stay_threshold_days || '30')
         const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
         setDefaultRate(rate)
+        setExchangeRateUsdCdf(fxRate)
         setLongStayThreshold(threshold)
         setPartialRule(rule)
         setStayTypes(typesData)
@@ -146,8 +151,8 @@ export const ReservationForm: React.FC = () => {
                 ? typesData.find((t) => t.billing_mode === 'daily') ?? typesData[0]
                 : typesData[0]
             setSelectedStayTypeId(initialType.id)
-            const resolved = resolveStayRate(initialType, selectedApartmentId, aptRatesData)
-            setDailyRate(resolved.price)
+            const resolved = resolveStayRate(initialType, selectedApartmentId, aptRatesData, fxRate)
+            setDailyRate(resolved.priceUsd)
             if (!searchParams.get('date')) {
               const nowLocal = format(new Date(), "yyyy-MM-dd'T'HH:mm")
               setCheckIn(nowLocal)
@@ -273,13 +278,13 @@ export const ReservationForm: React.FC = () => {
 
   const resolvedRateInfo = useMemo(() => {
     if (!selectedStayType) return null
-    return resolveStayRate(selectedStayType, selectedApartmentId, apartmentRates)
-  }, [selectedStayType, selectedApartmentId, apartmentRates])
+    return resolveStayRate(selectedStayType, selectedApartmentId, apartmentRates, exchangeRateUsdCdf)
+  }, [selectedStayType, selectedApartmentId, apartmentRates, exchangeRateUsdCdf])
 
   const handleSelectStayType = (st: StayType) => {
     setSelectedStayTypeId(st.id)
-    const resolved = resolveStayRate(st, selectedApartmentId, apartmentRates)
-    setDailyRate(resolved.price)
+    const resolved = resolveStayRate(st, selectedApartmentId, apartmentRates, exchangeRateUsdCdf)
+    setDailyRate(resolved.priceUsd)
 
     const effectiveCheckIn = checkIn || format(new Date(), "yyyy-MM-dd'T'HH:mm")
     if (!checkIn) {
@@ -294,8 +299,8 @@ export const ReservationForm: React.FC = () => {
   const handleSelectApartment = (aptId: number) => {
     setSelectedApartmentId(aptId)
     if (selectedStayType) {
-      const resolved = resolveStayRate(selectedStayType, aptId, apartmentRates)
-      setDailyRate(resolved.price)
+      const resolved = resolveStayRate(selectedStayType, aptId, apartmentRates, exchangeRateUsdCdf)
+      setDailyRate(resolved.priceUsd)
     }
   }
 
@@ -308,11 +313,16 @@ export const ReservationForm: React.FC = () => {
           billing_mode: selectedStayType.billing_mode,
           duration_hours: selectedStayType.duration_hours,
           overtime_hourly_rate:
-            resolvedRateInfo?.overtimeRate ?? Number(selectedStayType.overtime_hourly_rate || 0),
+            resolvedRateInfo?.overtimeRateUsd ??
+            convertToUsd(
+              Number(selectedStayType.overtime_hourly_rate || 0),
+              selectedStayType.currency,
+              exchangeRateUsdCdf
+            ),
         }
       : null
     return calculateStayBilling(checkIn, checkOut, Number(dailyRate) || 0, effectiveType, partialRule)
-  }, [checkIn, checkOut, dailyRate, selectedStayType, resolvedRateInfo, partialRule])
+  }, [checkIn, checkOut, dailyRate, selectedStayType, resolvedRateInfo, partialRule, exchangeRateUsdCdf])
 
   const billableDays = billing.units
   const totalAmount = billing.totalAmount
@@ -433,7 +443,12 @@ export const ReservationForm: React.FC = () => {
                 billingMode: selectedStayType.billing_mode,
                 durationHours: selectedStayType.duration_hours,
                 overtimeHourlyRate:
-                  resolvedRateInfo?.overtimeRate ?? Number(selectedStayType.overtime_hourly_rate || 0),
+                  resolvedRateInfo?.overtimeRateUsd ??
+                  convertToUsd(
+                    Number(selectedStayType.overtime_hourly_rate || 0),
+                    selectedStayType.currency,
+                    exchangeRateUsdCdf
+                  ),
               }
             : undefined
         )
@@ -573,7 +588,12 @@ export const ReservationForm: React.FC = () => {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {stayTypes.map((st) => {
                   const selected = selectedStayTypeId === st.id
-                  const rateForApt = resolveStayRate(st, selectedApartmentId, apartmentRates)
+                  const rateForApt = resolveStayRate(
+                    st,
+                    selectedApartmentId,
+                    apartmentRates,
+                    exchangeRateUsdCdf
+                  )
                   return (
                     <button
                       key={st.id}
@@ -591,12 +611,19 @@ export const ReservationForm: React.FC = () => {
                       </div>
                       <div className="mt-1.5 flex items-baseline gap-1">
                         <span className="text-lg font-bold text-blue-600 tabular-nums">
-                          {rateForApt.price.toFixed(2)}
+                          {rateForApt.currency === 'CDF'
+                            ? Math.round(rateForApt.price).toLocaleString('fr-FR')
+                            : rateForApt.price.toFixed(2)}
                         </span>
                         <span className="text-xs text-gray-500">
-                          USD / {st.billing_mode === 'daily' ? '24h' : `${st.duration_hours}h`}
+                          {rateForApt.currency} / {st.billing_mode === 'daily' ? '24h' : `${st.duration_hours}h`}
                         </span>
                       </div>
+                      {rateForApt.currency === 'CDF' && (
+                        <div className="text-[11px] text-gray-400 tabular-nums">
+                          ≈ {formatUsd(rateForApt.priceUsd)}
+                        </div>
+                      )}
                     </button>
                   )
                 })}
@@ -839,6 +866,11 @@ export const ReservationForm: React.FC = () => {
                       : 'border-slate-200 bg-slate-100 text-slate-600 cursor-not-allowed'
                   }`}
                 />
+                {resolvedRateInfo?.currency === 'CDF' && (
+                  <p className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                    Tarif d&apos;origine : {formatCdf(resolvedRateInfo.price)} (converti au taux 1 USD = {exchangeRateUsdCdf.toLocaleString('fr-FR')} CDF)
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Statut</label>

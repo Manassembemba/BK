@@ -17,6 +17,7 @@ import {
 import toast from 'react-hot-toast'
 import { supabase } from '../../lib/supabase'
 import { Reservation, Invoice, Payment, PaymentSchedule, AuditLog } from '../../lib/types'
+import { convertToUsd } from '../../lib/currency'
 import { useAuth } from '../../contexts/AuthContext'
 import {
   calculateStayBilling,
@@ -235,13 +236,18 @@ export const ReservationDetail: React.FC = () => {
     )
     const settings = await getSettings()
     const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
+    const fxRate = Number(settings.exchange_rate_usd_cdf || 2850)
     const actualStart = reservation.check_in_actual || reservation.check_in_planned
     const stayBillingMeta = reservation.stay_type
       ? {
           stayTypeName: reservation.stay_type_name ?? reservation.stay_type.name,
           billingMode: reservation.stay_type.billing_mode,
           durationHours: reservation.stay_type.duration_hours,
-          overtimeHourlyRate: Number(reservation.stay_type.overtime_hourly_rate || 0),
+          overtimeHourlyRate: convertToUsd(
+            Number(reservation.stay_type.overtime_hourly_rate || 0),
+            reservation.stay_type.currency,
+            fxRate
+          ),
         }
       : reservation.billing_mode
       ? {
@@ -370,12 +376,17 @@ export const ReservationDetail: React.FC = () => {
       }
       const settings = await getSettings()
       const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
+      const fxRate = Number(settings.exchange_rate_usd_cdf || 2850)
       const stayBillingMeta = reservation.stay_type
         ? {
             stayTypeName: reservation.stay_type_name ?? reservation.stay_type.name,
             billingMode: reservation.stay_type.billing_mode,
             durationHours: reservation.stay_type.duration_hours,
-            overtimeHourlyRate: Number(reservation.stay_type.overtime_hourly_rate || 0),
+            overtimeHourlyRate: convertToUsd(
+              Number(reservation.stay_type.overtime_hourly_rate || 0),
+              reservation.stay_type.currency,
+              fxRate
+            ),
           }
         : reservation.billing_mode
         ? {
@@ -455,6 +466,7 @@ export const ReservationDetail: React.FC = () => {
       setActionLoading(true)
       const settings = await getSettings()
       const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
+      const fxRate = Number(settings.exchange_rate_usd_cdf || 2850)
       const invoiceNumber = await generateInvoiceNumber()
       const checkIn = reservation.check_in_actual || reservation.check_in_planned
       const checkOut = reservation.check_out_actual || reservation.check_out_planned
@@ -462,7 +474,11 @@ export const ReservationDetail: React.FC = () => {
         ? {
             billing_mode: reservation.stay_type.billing_mode,
             duration_hours: reservation.stay_type.duration_hours,
-            overtime_hourly_rate: Number(reservation.stay_type.overtime_hourly_rate || 0),
+            overtime_hourly_rate: convertToUsd(
+              Number(reservation.stay_type.overtime_hourly_rate || 0),
+              reservation.stay_type.currency,
+              fxRate
+            ),
           }
         : reservation.billing_mode
         ? {

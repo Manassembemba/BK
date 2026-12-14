@@ -31,6 +31,7 @@ export interface Client {
 
 export type ReservationStatus = 'pending' | 'confirmed' | 'in_progress' | 'completed' | 'cancelled'
 export type BillingMode = 'fixed_hours' | 'day_use' | 'daily'
+export type PricingCurrency = 'USD' | 'CDF'
 
 export interface StayType {
   id: number
@@ -40,6 +41,7 @@ export interface StayType {
   duration_hours: number
   default_price: number
   overtime_hourly_rate: number
+  currency?: PricingCurrency
   default_start_time: string | null
   default_end_time: string | null
   is_active: boolean
@@ -54,6 +56,7 @@ export interface ApartmentStayRate {
   stay_type_id: number
   price: number
   overtime_hourly_rate: number | null
+  currency?: PricingCurrency | null
   created_at: string
   updated_at: string
   apartment?: Apartment
@@ -193,6 +196,39 @@ export interface CashMovement {
   description: string
   reference: string | null
   movement_date: string
+  recorded_by: string | null
+  created_at: string
+  recorder?: Profile
+}
+
+export type DebtFollowupAction =
+  | 'call'
+  | 'whatsapp'
+  | 'sms'
+  | 'email'
+  | 'visit'
+  | 'promise'
+  | 'dispute'
+  | 'note'
+
+export type DebtRecoveryStatus =
+  | 'to_follow_up'
+  | 'promised'
+  | 'disputed'
+  | 'recovered'
+  | 'uncollectible'
+
+export interface DebtFollowup {
+  id: number
+  client_id: number
+  reservation_id: number | null
+  invoice_id: number | null
+  action_type: DebtFollowupAction
+  recovery_status: DebtRecoveryStatus
+  promised_amount: number | null
+  promised_date: string | null
+  next_followup_date: string | null
+  notes: string
   recorded_by: string | null
   created_at: string
   recorder?: Profile

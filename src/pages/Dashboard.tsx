@@ -37,6 +37,7 @@ import {
   SmartPaymentValues,
 } from '../components/SmartPaymentFields'
 import {
+  convertToUsd,
   formatUsdWithCdf,
   summarizePaymentsByCurrency,
 } from '../lib/currency'
@@ -207,7 +208,11 @@ export const Dashboard: React.FC = () => {
           ? {
               billing_mode: res.stay_type.billing_mode,
               duration_hours: res.stay_type.duration_hours,
-              overtime_hourly_rate: Number(res.stay_type.overtime_hourly_rate || 0),
+              overtime_hourly_rate: convertToUsd(
+                Number(res.stay_type.overtime_hourly_rate || 0),
+                res.stay_type.currency,
+                exchangeRate
+              ),
             }
           : res.billing_mode
           ? {
@@ -286,7 +291,11 @@ export const Dashboard: React.FC = () => {
         ? {
             billing_mode: extendTarget.stay_type.billing_mode,
             duration_hours: extendTarget.stay_type.duration_hours,
-            overtime_hourly_rate: Number(extendTarget.stay_type.overtime_hourly_rate || 0),
+            overtime_hourly_rate: convertToUsd(
+              Number(extendTarget.stay_type.overtime_hourly_rate || 0),
+              extendTarget.stay_type.currency,
+              exchangeRate
+            ),
           }
         : null
       const billing = calculateStayBilling(

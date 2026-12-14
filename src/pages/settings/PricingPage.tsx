@@ -12,7 +12,9 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { supabase } from '../../lib/supabase'
-import { Apartment, ApartmentStayRate, BillingMode, StayType } from '../../lib/types'
+import { Apartment, ApartmentStayRate, BillingMode, PricingCurrency, StayType } from '../../lib/types'
+import { convertToUsd, formatCdf, formatUsd } from '../../lib/currency'
+import { getSettings } from '../../services/reservations'
 import { useAuth } from '../../contexts/AuthContext'
 import PageHeader from '../../components/ui/PageHeader'
 import Modal from '../../components/ui/Modal'
@@ -29,6 +31,7 @@ interface StayTypeFormState {
   name: string
   billing_mode: BillingMode
   duration_hours: number
+  currency: PricingCurrency
   default_price: number
   overtime_hourly_rate: number
   default_start_time: string
@@ -42,6 +45,7 @@ const EMPTY_FORM: StayTypeFormState = {
   name: '',
   billing_mode: 'fixed_hours',
   duration_hours: 2,
+  currency: 'USD',
   default_price: 15,
   overtime_hourly_rate: 5,
   default_start_time: '',
@@ -66,12 +70,14 @@ export default function PricingPage() {
   // Apartment override state
   const [selectedApartmentId, setSelectedApartmentId] = useState<number | ''>('')
   const [draftPrices, setDraftPrices] = useState<Record<number, string>>({})
+  const [draftCurrencies, setDraftCurrencies] = useState<Record<number, PricingCurrency>>({})
   const [savingOverrideId, setSavingOverrideId] = useState<number | null>(null)
+  const [exchangeRate, setExchangeRate] = useState<number>(2850)
 
   const loadData = async () => {
     try {
       setLoading(true)
-      const [typesRes, aptsRes, ratesRes] = await Promise.all([
+      const [typesRes, aptsRes, ratesRes, settings] = await Promise.all([
         supabase
           .from('stay_types')
           .select('*')
@@ -79,11 +85,17 @@ export default function PricingPage() {
           .order('id', { ascending: true }),
         supabase.from('apartments').select('*').neq('status', 'disabled').order('name'),
         supabase.from('apartment_stay_rates').select('*'),
+        getSettings().catch(() => ({} as Record<string, string>)),
       ])
 
       if (typesRes.error) throw typesRes.error
       if (aptsRes.error) throw aptsRes.error
       if (ratesRes.error) throw ratesRes.error
+
+      const rate = Number(settings.exchange_rate_usd_cdf || 2850)
+      if (Number.isFinite(rate) && rate > 0) {
+        setExchangeRate(rate)
+      }
 
       setStayTypes((typesRes.data ?? []) as StayType[])
       const aptList = (aptsRes.data ?? []) as Apartment[]
@@ -107,16 +119,22 @@ export default function PricingPage() {
   useEffect(() => {
     if (!selectedApartmentId) {
       setDraftPrices({})
+      setDraftCurrencies({})
       return
     }
-    const next: Record<number, string> = {}
+    const nextPrices: Record<number, string> = {}
+    const nextCurrencies: Record<number, PricingCurrency> = {}
     for (const st of stayTypes) {
       const ov = overrides.find(
         (o) => o.apartment_id === Number(selectedApartmentId) && o.stay_type_id === st.id
       )
-      next[st.id] = ov ? String(ov.price) : ''
+      nextPrices[st.id] = ov ? String(ov.price) : ''
+      const defaultCur: PricingCurrency = st.currency === 'CDF' ? 'CDF' : 'USD'
+      nextCurrencies[st.id] =
+        ov?.currency === 'CDF' || ov?.currency === 'USD' ? ov.currency : defaultCur
     }
-    setDraftPrices(next)
+    setDraftPrices(nextPrices)
+    setDraftCurrencies(nextCurrencies)
   }, [selectedApartmentId, stayTypes, overrides])
 
   const openCreateModal = () => {
@@ -134,6 +152,7 @@ export default function PricingPage() {
       name: st.name,
       billing_mode: st.billing_mode,
       duration_hours: Number(st.duration_hours),
+      currency: st.currency === 'CDF' ? 'CDF' : 'USD',
       default_price: Number(st.default_price),
       overtime_hourly_rate: Number(st.overtime_hourly_rate || 0),
       default_start_time: st.default_start_time || '',
@@ -175,6 +194,7 @@ export default function PricingPage() {
         name: form.name.trim(),
         billing_mode: form.billing_mode,
         duration_hours: Number(form.duration_hours),
+        currency: form.currency,
         default_price: Number(form.default_price),
         overtime_hourly_rate: Number(form.overtime_hourly_rate || 0),
         default_start_time: form.default_start_time.trim() || null,
@@ -260,6 +280,8 @@ export default function PricingPage() {
           toast.error('Veuillez saisir un prix valide.')
           return
         }
+        const selectedCurrency: PricingCurrency =
+          draftCurrencies[st.id] ?? (st.currency === 'CDF' ? 'CDF' : 'USD')
         const { error } = await supabase
           .from('apartment_stay_rates')
           .upsert(
@@ -267,6 +289,7 @@ export default function PricingPage() {
               apartment_id: Number(selectedApartmentId),
               stay_type_id: st.id,
               price: num,
+              currency: selectedCurrency,
               updated_at: new Date().toISOString(),
             },
             { onConflict: 'apartment_id,stay_type_id' }
@@ -278,7 +301,12 @@ export default function PricingPage() {
           action: 'UPSERT_APARTMENT_RATE',
           entity_type: 'apartment_stay_rates',
           entity_id: Number(selectedApartmentId),
-          details: { stay_type_id: st.id, stay_type_name: st.name, price: num },
+          details: {
+            stay_type_id: st.id,
+            stay_type_name: st.name,
+            price: num,
+            currency: selectedCurrency,
+          },
         })
         toast.success(`Tarif spécifique enregistré pour "${st.name}".`)
       }
@@ -368,13 +396,23 @@ export default function PricingPage() {
                   </span>
                 </div>
 
-                <div className="mt-4 flex items-baseline gap-1.5">
-                  <span className="text-3xl font-extrabold text-indigo-600 tabular-nums">
-                    {Number(st.default_price).toFixed(2)}
-                  </span>
-                  <span className="text-sm font-medium text-slate-500">
-                    USD / {st.billing_mode === 'daily' ? '24h' : `${st.duration_hours}h`}
-                  </span>
+                <div className="mt-4">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="text-3xl font-extrabold text-indigo-600 tabular-nums">
+                      {st.currency === 'CDF'
+                        ? Math.round(Number(st.default_price)).toLocaleString('fr-FR')
+                        : Number(st.default_price).toFixed(2)}
+                    </span>
+                    <span className="text-sm font-medium text-slate-500">
+                      {st.currency === 'CDF' ? 'CDF' : 'USD'} /{' '}
+                      {st.billing_mode === 'daily' ? '24h' : `${st.duration_hours}h`}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                    {st.currency === 'CDF'
+                      ? `≈ ${formatUsd(convertToUsd(Number(st.default_price), 'CDF', exchangeRate))} (taux ${exchangeRate.toLocaleString('fr-FR')})`
+                      : `≈ ${formatCdf(Number(st.default_price) * exchangeRate)}`}
+                  </p>
                 </div>
 
                 <div className="mt-4 space-y-1.5 text-sm text-slate-600">
@@ -390,7 +428,13 @@ export default function PricingPage() {
                   {Number(st.overtime_hourly_rate) > 0 && (
                     <div className="flex items-center gap-2 text-xs text-amber-700">
                       <DollarSign className="w-3.5 h-3.5" />
-                      <span>Dépassement : +{Number(st.overtime_hourly_rate).toFixed(2)} USD / heure</span>
+                      <span>
+                        Dépassement : +
+                        {st.currency === 'CDF'
+                          ? formatCdf(Number(st.overtime_hourly_rate))
+                          : formatUsd(Number(st.overtime_hourly_rate))}{' '}
+                        / heure
+                      </span>
                     </div>
                   )}
                 </div>
@@ -447,10 +491,14 @@ export default function PricingPage() {
           ) : (
             <div className="divide-y divide-slate-100">
               {stayTypes.map((st) => {
+                const defaultCur: PricingCurrency = st.currency === 'CDF' ? 'CDF' : 'USD'
+                const activeCur = draftCurrencies[st.id] ?? defaultCur
                 const hasOverride = overrides.some(
                   (o) =>
                     o.apartment_id === Number(selectedApartmentId) && o.stay_type_id === st.id
                 )
+                const rawDraft = draftPrices[st.id] ?? ''
+                const numericDraft = Number(rawDraft)
                 return (
                   <div
                     key={st.id}
@@ -465,38 +513,59 @@ export default function PricingPage() {
                           </span>
                         ) : (
                           <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                            Tarif global ({Number(st.default_price).toFixed(2)} USD)
+                            Tarif global (
+                            {defaultCur === 'CDF'
+                              ? formatCdf(Number(st.default_price))
+                              : formatUsd(Number(st.default_price))}
+                            )
                           </span>
                         )}
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {BILLING_MODE_LABELS[st.billing_mode]} • {st.duration_hours}h
+                        {rawDraft.trim() !== '' && !isNaN(numericDraft) && numericDraft >= 0 && (
+                          <span className="ml-2 text-slate-400">
+                            •{' '}
+                            {activeCur === 'CDF'
+                              ? `≈ ${formatUsd(convertToUsd(numericDraft, 'CDF', exchangeRate))}`
+                              : `≈ ${formatCdf(numericDraft * exchangeRate)}`}
+                          </span>
+                        )}
                       </p>
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <div className="relative">
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          placeholder={String(st.default_price)}
-                          value={draftPrices[st.id] ?? ''}
-                          onChange={(e) =>
-                            setDraftPrices((prev) => ({ ...prev, [st.id]: e.target.value }))
-                          }
-                          className="w-32 px-3 py-2 border border-slate-300 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-400">
-                          USD
-                        </span>
-                      </div>
+                      <input
+                        type="number"
+                        min="0"
+                        step={activeCur === 'CDF' ? '1' : '0.01'}
+                        placeholder={String(st.default_price)}
+                        value={rawDraft}
+                        onChange={(e) =>
+                          setDraftPrices((prev) => ({ ...prev, [st.id]: e.target.value }))
+                        }
+                        className="w-32 px-3 py-2 border border-slate-300 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                      <select
+                        value={activeCur}
+                        onChange={(e) =>
+                          setDraftCurrencies((prev) => ({
+                            ...prev,
+                            [st.id]: e.target.value as PricingCurrency,
+                          }))
+                        }
+                        className="px-2.5 py-2 border border-slate-300 rounded-xl text-sm font-medium text-slate-700 bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="USD">USD</option>
+                        <option value="CDF">CDF</option>
+                      </select>
                       {hasOverride && (
                         <button
                           type="button"
                           title="Revenir au tarif global"
                           onClick={() => {
                             setDraftPrices((prev) => ({ ...prev, [st.id]: '' }))
+                            setDraftCurrencies((prev) => ({ ...prev, [st.id]: defaultCur }))
                           }}
                           className="p-2 text-slate-500 hover:text-slate-700 hover:bg-slate-100 rounded-xl"
                         >
@@ -596,15 +665,37 @@ export default function PricingPage() {
             </div>
           </div>
 
+          <div>
+            <label className="block text-sm font-medium text-slate-700 mb-1">
+              Devise du tarif
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {(['USD', 'CDF'] as PricingCurrency[]).map((cur) => (
+                <button
+                  key={cur}
+                  type="button"
+                  onClick={() => setForm((f) => ({ ...f, currency: cur }))}
+                  className={`py-2 px-3 rounded-xl border text-sm font-medium transition-colors ${
+                    form.currency === cur
+                      ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
+                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {cur === 'USD' ? 'USD — Dollar ($)' : 'CDF — Franc congolais'}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                Prix par défaut (USD) <span className="text-rose-500">*</span>
+                Prix par défaut ({form.currency}) <span className="text-rose-500">*</span>
               </label>
               <input
                 type="number"
                 min="0"
-                step="0.01"
+                step={form.currency === 'CDF' ? '1' : '0.01'}
                 required
                 value={form.default_price}
                 onChange={(e) =>
@@ -612,16 +703,21 @@ export default function PricingPage() {
                 }
                 className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
               />
+              <p className="text-xs text-slate-400 mt-1 tabular-nums">
+                {form.currency === 'CDF'
+                  ? `≈ ${formatUsd(convertToUsd(Number(form.default_price || 0), 'CDF', exchangeRate))} (taux ${exchangeRate.toLocaleString('fr-FR')})`
+                  : `≈ ${formatCdf(Number(form.default_price || 0) * exchangeRate)}`}
+              </p>
             </div>
 
             <div>
               <label className="block text-sm font-medium text-slate-700 mb-1">
-                Heure supplémentaire (USD/h)
+                Heure supplémentaire ({form.currency}/h)
               </label>
               <input
                 type="number"
                 min="0"
-                step="0.01"
+                step={form.currency === 'CDF' ? '1' : '0.01'}
                 value={form.overtime_hourly_rate}
                 onChange={(e) =>
                   setForm((f) => ({ ...f, overtime_hourly_rate: Number(e.target.value) }))

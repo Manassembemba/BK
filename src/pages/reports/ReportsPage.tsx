@@ -68,7 +68,7 @@ export default function ReportsPage() {
             .neq('status', 'cancelled'),
           supabase
             .from('payments')
-            .select('amount')
+            .select('amount, is_refund')
             .eq('is_cancelled', false),
           supabase
             .from('invoices')
@@ -78,7 +78,10 @@ export default function ReportsPage() {
         ])
 
         const totalInvoiced = (invoices || []).reduce((s, inv) => s + Number(inv.total_amount || 0), 0)
-        const totalCollected = (payments || []).reduce((s, p) => s + Number(p.amount || 0), 0)
+        const totalCollected = (payments || []).reduce((s, p: any) => {
+          const amt = Math.abs(Number(p.amount || 0))
+          return p.is_refund ? s - amt : s + amt
+        }, 0)
         const openBalance = Math.max(0, totalInvoiced - totalCollected)
         const unpaidClients = new Set((unpaid || []).map((u) => u.client_id)).size
 

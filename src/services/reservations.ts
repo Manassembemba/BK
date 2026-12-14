@@ -1,6 +1,7 @@
 import { supabase } from '../lib/supabase'
 import { format } from 'date-fns'
-import { ApartmentStayRate, BillingMode, StayType } from '../lib/types'
+import { ApartmentStayRate, BillingMode, PricingCurrency, StayType } from '../lib/types'
+import { convertToUsd } from '../lib/currency'
 
 export type PartialDayRule = 'full' | 'ignore' | 'prorata'
 
@@ -284,11 +285,21 @@ export async function recalculateSchedulesAfterPayment(reservationId: number): P
     const effectiveEnd =
       new Date(nowIso) > new Date(resData.check_out_planned) ? nowIso : resData.check_out_planned
     const st = Array.isArray(resData.stay_type) ? resData.stay_type[0] : resData.stay_type
+    const exchangeRate = Number(settings.exchange_rate_usd_cdf || 2850)
+    const effectiveSt = st
+      ? {
+          billing_mode: st.billing_mode,
+          duration_hours: st.duration_hours,
+          overtime_hourly_rate: convertToUsd(Number(st.overtime_hourly_rate || 0), st.currency, exchangeRate),
+        }
+      : resData.billing_mode
+      ? { billing_mode: resData.billing_mode, duration_hours: 24, overtime_hourly_rate: 0 }
+      : null
     const billing = calculateStayBilling(
       startIso,
       effectiveEnd,
       Number(resData.daily_rate),
-      st ?? (resData.billing_mode ? { billing_mode: resData.billing_mode, duration_hours: 24, overtime_hourly_rate: 0 } : null),
+      effectiveSt,
       rule
     )
     const dueNow = Math.max(Number(resData.total_planned_amount || 0), billing.totalAmount)
@@ -427,15 +438,25 @@ export async function checkOverduePayments(reservationId?: number): Promise<void
 
   const settings = await getSettings()
   const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
+  const exchangeRate = Number(settings.exchange_rate_usd_cdf || 2850)
 
   for (const stay of overdueStays as any[]) {
     const startIso = stay.check_in_actual || stay.check_in_planned
     const st = Array.isArray(stay.stay_type) ? stay.stay_type[0] : stay.stay_type
+    const effectiveSt = st
+      ? {
+          billing_mode: st.billing_mode,
+          duration_hours: st.duration_hours,
+          overtime_hourly_rate: convertToUsd(Number(st.overtime_hourly_rate || 0), st.currency, exchangeRate),
+        }
+      : stay.billing_mode
+      ? { billing_mode: stay.billing_mode, duration_hours: 24, overtime_hourly_rate: 0 }
+      : null
     const billing = calculateStayBilling(
       startIso,
       nowIso,
       Number(stay.daily_rate),
-      st ?? (stay.billing_mode ? { billing_mode: stay.billing_mode, duration_hours: 24, overtime_hourly_rate: 0 } : null),
+      effectiveSt,
       rule
     )
     const netPaid = (stay.payments || [])
@@ -542,26 +563,51 @@ export async function getApartmentStayRates(): Promise<ApartmentStayRate[]> {
 export function resolveStayRate(
   stayType: StayType,
   apartmentId: number | null,
-  overrides: ApartmentStayRate[]
-): { price: number; overtimeRate: number; isApartmentOverride: boolean } {
+  overrides: ApartmentStayRate[],
+  exchangeRateUsdCdf = 2850
+): {
+  price: number
+  overtimeRate: number
+  currency: PricingCurrency
+  priceUsd: number
+  overtimeRateUsd: number
+  isApartmentOverride: boolean
+} {
+  const defaultCurrency: PricingCurrency = stayType.currency === 'CDF' ? 'CDF' : 'USD'
   if (apartmentId) {
     const match = overrides.find(
       (o) => o.apartment_id === apartmentId && o.stay_type_id === stayType.id
     )
     if (match) {
+      const currency: PricingCurrency =
+        match.currency === 'CDF' || match.currency === 'USD' ? match.currency : defaultCurrency
+      const price = Number(match.price)
+      const overtimeRate =
+        match.overtime_hourly_rate !== null && match.overtime_hourly_rate !== undefined
+          ? Number(match.overtime_hourly_rate)
+          : Number(stayType.overtime_hourly_rate || 0)
+      const overtimeCurrency: PricingCurrency =
+        match.overtime_hourly_rate !== null && match.overtime_hourly_rate !== undefined
+          ? currency
+          : defaultCurrency
       return {
-        price: Number(match.price),
-        overtimeRate:
-          match.overtime_hourly_rate !== null && match.overtime_hourly_rate !== undefined
-            ? Number(match.overtime_hourly_rate)
-            : Number(stayType.overtime_hourly_rate || 0),
+        price,
+        overtimeRate,
+        currency,
+        priceUsd: convertToUsd(price, currency, exchangeRateUsdCdf),
+        overtimeRateUsd: convertToUsd(overtimeRate, overtimeCurrency, exchangeRateUsdCdf),
         isApartmentOverride: true,
       }
     }
   }
+  const price = Number(stayType.default_price)
+  const overtimeRate = Number(stayType.overtime_hourly_rate || 0)
   return {
-    price: Number(stayType.default_price),
-    overtimeRate: Number(stayType.overtime_hourly_rate || 0),
+    price,
+    overtimeRate,
+    currency: defaultCurrency,
+    priceUsd: convertToUsd(price, defaultCurrency, exchangeRateUsdCdf),
+    overtimeRateUsd: convertToUsd(overtimeRate, defaultCurrency, exchangeRateUsdCdf),
     isApartmentOverride: false,
   }
 }

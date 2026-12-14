@@ -49,7 +49,7 @@ export default function UnpaidReport() {
         const [{ data: invoices, error: invErr }, { data: schedules, error: schErr }] = await Promise.all([
           supabase
             .from('invoices')
-            .select('*, client:clients(id, full_name, phone), reservation:reservations(id, reservation_number, currency), payments(amount, is_cancelled)')
+            .select('*, client:clients(id, full_name, phone), reservation:reservations(id, reservation_number, currency), payments(amount, is_cancelled, is_refund)')
             .in('status', ['issued', 'partially_paid']),
           supabase
             .from('payment_schedules')
@@ -67,7 +67,10 @@ export default function UnpaidReport() {
         for (const inv of invoices || []) {
           const paid = (inv.payments || [])
             .filter((p: any) => !p.is_cancelled)
-            .reduce((s: number, p: any) => s + Number(p.amount || 0), 0)
+            .reduce((s: number, p: any) => {
+              const amt = Math.abs(Number(p.amount || 0))
+              return p.is_refund ? s - amt : s + amt
+            }, 0)
           const due = Math.max(0, Number(inv.total_amount || 0) - paid)
           if (due <= 0) continue
 

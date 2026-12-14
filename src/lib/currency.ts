@@ -19,6 +19,28 @@ export interface PaymentCurrencySummary {
   equivLabel: string | null
 }
 
+export type CurrencyCode = 'USD' | 'CDF'
+
+export function convertToUsd(
+  amount: number,
+  currency?: string | null,
+  exchangeRate = 2850
+): number {
+  const num = Number(amount) || 0
+  if (currency === 'CDF') {
+    const rate = Math.max(1, Number(exchangeRate) || 2850)
+    return Number((num / rate).toFixed(2))
+  }
+  return Number(num.toFixed(2))
+}
+
+export function formatAmountByCurrency(
+  amount: number,
+  currency?: string | null
+): string {
+  return currency === 'CDF' ? formatCdf(amount) : formatUsd(amount)
+}
+
 export function formatUsd(amount: number): string {
   return `${amount.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`
 }

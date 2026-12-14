@@ -10,6 +10,7 @@ import {
   FileText,
   Banknote,
   Wallet,
+  HandCoins,
   BarChart3,
   Bell,
   History,
@@ -71,6 +72,7 @@ export const Layout: React.FC = () => {
     { name: 'Factures', to: '/invoices', icon: FileText },
     { name: 'Paiements', to: '/payments', icon: Banknote },
     { name: 'Caisses USD/CDF', to: '/cash', icon: Wallet },
+    { name: 'Recouvrement', to: '/recovery', icon: HandCoins },
     { name: 'Alertes', to: '/alerts', icon: Bell },
     { name: 'Rapports', to: '/reports', icon: BarChart3 },
   ]
