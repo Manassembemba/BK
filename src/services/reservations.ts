@@ -217,8 +217,6 @@ export async function recalculateSchedulesAfterPayment(reservationId: number): P
       .eq('reservation_id', reservationId),
   ])
 
-  if (!schedules || schedules.length === 0) return
-
   let remainingPool = (payments ?? [])
     .filter((p) => !p.is_cancelled)
     .reduce((sum, p) => {
@@ -226,41 +224,43 @@ export async function recalculateSchedulesAfterPayment(reservationId: number): P
       return p.is_refund ? sum - Math.abs(amt) : sum + amt
     }, 0)
 
-  const now = new Date()
-  const newlyPaidScheduleIds: number[] = []
+  if (schedules && schedules.length > 0) {
+    const now = new Date()
+    const newlyPaidScheduleIds: number[] = []
 
-  for (const sched of schedules) {
-    const due = Number(sched.amount_due)
-    const allocated = Math.min(due, Math.max(0, Number(remainingPool.toFixed(2))))
-    remainingPool = Math.max(0, Number((remainingPool - allocated).toFixed(2)))
+    for (const sched of schedules) {
+      const due = Number(sched.amount_due)
+      const allocated = Math.min(due, Math.max(0, Number(remainingPool.toFixed(2))))
+      remainingPool = Math.max(0, Number((remainingPool - allocated).toFixed(2)))
 
-    let nextStatus: 'pending' | 'paid' | 'overdue' | 'partially_paid'
-    if (allocated >= due && due > 0) {
-      nextStatus = 'paid'
-      newlyPaidScheduleIds.push(sched.id)
-    } else if (new Date(sched.due_date) < now) {
-      nextStatus = 'overdue'
-    } else if (allocated > 0) {
-      nextStatus = 'partially_paid'
-    } else {
-      nextStatus = 'pending'
+      let nextStatus: 'pending' | 'paid' | 'overdue' | 'partially_paid'
+      if (allocated >= due && due > 0) {
+        nextStatus = 'paid'
+        newlyPaidScheduleIds.push(sched.id)
+      } else if (new Date(sched.due_date) < now) {
+        nextStatus = 'overdue'
+      } else if (allocated > 0) {
+        nextStatus = 'partially_paid'
+      } else {
+        nextStatus = 'pending'
+      }
+
+      if (Number(sched.amount_paid) !== allocated || sched.status !== nextStatus) {
+        await supabase
+          .from('payment_schedules')
+          .update({ amount_paid: allocated, status: nextStatus })
+          .eq('id', sched.id)
+      }
     }
 
-    if (Number(sched.amount_paid) !== allocated || sched.status !== nextStatus) {
+    if (newlyPaidScheduleIds.length > 0) {
       await supabase
-        .from('payment_schedules')
-        .update({ amount_paid: allocated, status: nextStatus })
-        .eq('id', sched.id)
+        .from('alerts')
+        .update({ is_resolved: true, resolved_at: new Date().toISOString() })
+        .in('schedule_entry_id', newlyPaidScheduleIds)
+        .eq('alert_type', 'overdue_payment')
+        .eq('is_resolved', false)
     }
-  }
-
-  if (newlyPaidScheduleIds.length > 0) {
-    await supabase
-      .from('alerts')
-      .update({ is_resolved: true, resolved_at: new Date().toISOString() })
-      .in('schedule_entry_id', newlyPaidScheduleIds)
-      .eq('alert_type', 'overdue_payment')
-      .eq('is_resolved', false)
   }
 
   // Résoudre aussi les alertes de retard globales (sans schedule_entry_id) si le séjour est soldé
@@ -302,7 +302,10 @@ export async function recalculateSchedulesAfterPayment(reservationId: number): P
       effectiveSt,
       rule
     )
-    const dueNow = Math.max(Number(resData.total_planned_amount || 0), billing.totalAmount)
+    const isPastPlanned = new Date(nowIso) > new Date(resData.check_out_planned)
+    const dueNow = isPastPlanned
+      ? Math.max(Number(resData.total_planned_amount || 0), billing.totalAmount)
+      : billing.totalAmount
     if (netPaid >= dueNow - 0.01) {
       await supabase
         .from('alerts')
@@ -420,14 +423,13 @@ export async function checkOverduePayments(reservationId?: number): Promise<void
     }
   }
 
-  // Vérifier également les séjours en cours dont la sortie prévue est dépassée (client n'ayant pas libéré)
+  // Vérifier également les séjours en cours dont les jours payés ou la sortie prévue sont dépassés
   let activeQuery = supabase
     .from('reservations')
     .select(
-      'id, reservation_number, check_in_actual, check_in_planned, check_out_planned, daily_rate, billing_mode, stay_type:stay_types(*), payments(amount, is_cancelled, is_refund), client:clients(full_name), apartment:apartments(name)'
+      'id, reservation_number, check_in_actual, check_in_planned, check_out_planned, daily_rate, billing_mode, long_stay_tracking, stay_type:stay_types(*), payments(amount, is_cancelled, is_refund), client:clients(full_name), apartment:apartments(name)'
     )
     .eq('status', 'in_progress')
-    .lt('check_out_planned', nowIso)
 
   if (reservationId) {
     activeQuery = activeQuery.eq('id', reservationId)
@@ -441,6 +443,9 @@ export async function checkOverduePayments(reservationId?: number): Promise<void
   const exchangeRate = Number(settings.exchange_rate_usd_cdf || 2850)
 
   for (const stay of overdueStays as any[]) {
+    const isPastPlannedCheckout = new Date(stay.check_out_planned) < now
+    if (!isPastPlannedCheckout && stay.long_stay_tracking) continue
+
     const startIso = stay.check_in_actual || stay.check_in_planned
     const st = Array.isArray(stay.stay_type) ? stay.stay_type[0] : stay.stay_type
     const effectiveSt = st
@@ -478,14 +483,24 @@ export async function checkOverduePayments(reservationId?: number): Promise<void
     if (!existingStayAlert || existingStayAlert.length === 0) {
       const aptName = stay.apartment?.name || 'Appartement'
       const clientName = stay.client?.full_name || 'Client'
+      const coveredDays =
+        Number(stay.daily_rate) > 0
+          ? Math.floor((netPaid / Number(stay.daily_rate)) * 10) / 10
+          : 0
+      const message = isPastPlannedCheckout
+        ? `${stay.reservation_number} (${aptName} — ${clientName}) non libéré après le ${format(
+            new Date(stay.check_out_planned),
+            'dd/MM/yyyy HH:mm'
+          )} : ${balanceDue.toFixed(2)} USD dû à ce jour.`
+        : `${stay.reservation_number} (${aptName} — ${clientName}) : jours payés dépassés (${coveredDays} j couverts) — ${balanceDue.toFixed(
+            2
+          )} USD dû à ce jour.`
+
       await supabase.from('alerts').insert({
         reservation_id: stay.id,
         schedule_entry_id: null,
         alert_type: 'overdue_payment',
-        message: `${stay.reservation_number} (${aptName} — ${clientName}) non libéré après le ${format(
-          new Date(stay.check_out_planned),
-          'dd/MM/yyyy HH:mm'
-        )} : ${balanceDue.toFixed(2)} USD dû à ce jour.`,
+        message,
         is_resolved: false,
       })
     }

@@ -27,8 +27,14 @@ import {
   DebtRecoveryStatus,
 } from '../../lib/types'
 import { useAuth } from '../../contexts/AuthContext'
-import { formatUsd, formatUsdWithCdf } from '../../lib/currency'
-import { getSettings, recalculateSchedulesAfterPayment } from '../../services/reservations'
+import { convertToUsd, formatUsd, formatUsdWithCdf } from '../../lib/currency'
+import {
+  calculateStayBilling,
+  checkOverduePayments,
+  getSettings,
+  PartialDayRule,
+  recalculateSchedulesAfterPayment,
+} from '../../services/reservations'
 import PageHeader from '../../components/ui/PageHeader'
 import StatsCard from '../../components/ui/StatsCard'
 import Modal from '../../components/ui/Modal'
@@ -40,7 +46,7 @@ import {
 
 interface DebtItem {
   key: string
-  kind: 'invoice' | 'schedule'
+  kind: 'invoice' | 'schedule' | 'stay'
   label: string
   link: string
   amountDue: number
@@ -145,8 +151,9 @@ export default function DebtRecoveryPage() {
   const loadData = async () => {
     setLoading(true)
     try {
+      await checkOverduePayments().catch(() => {})
       const nowIso = new Date().toISOString()
-      const [settings, invRes, schRes, fuRes] = await Promise.all([
+      const [settings, invRes, schRes, activeStaysRes, fuRes] = await Promise.all([
         getSettings().catch(() => ({} as Record<string, string>)),
         supabase
           .from('invoices')
@@ -161,6 +168,12 @@ export default function DebtRecoveryPage() {
           )
           .in('status', ['overdue', 'pending', 'partially_paid'])
           .lt('due_date', nowIso),
+        supabase
+          .from('reservations')
+          .select(
+            'id, reservation_number, client_id, check_in_actual, check_in_planned, check_out_planned, daily_rate, billing_mode, long_stay_tracking, stay_type:stay_types(*), client:clients(id, full_name, phone), payments(amount, is_cancelled, is_refund)'
+          )
+          .eq('status', 'in_progress'),
         supabase
           .from('debt_followups')
           .select('*, recorder:profiles(full_name)')
@@ -256,6 +269,79 @@ export default function DebtRecoveryPage() {
           dueDate: sortedDates[0],
           invoiceId: null,
           reservationId: resId,
+        })
+      }
+
+      // 3. Séjours en cours dont les jours payés ou la sortie prévue sont dépassés (sans doublon avec facture/échéancier)
+      const coveredResIds = new Set<number>()
+      for (const c of byClient.values()) {
+        for (const it of c.items) {
+          if (it.reservationId) coveredResIds.add(it.reservationId)
+        }
+      }
+
+      const rule = (settings.partial_day_rule as PartialDayRule) || 'full'
+      for (const stay of (activeStaysRes.data ?? []) as any[]) {
+        if (coveredResIds.has(stay.id)) continue
+        const isPastPlanned = new Date(stay.check_out_planned).getTime() < Date.now()
+        if (!isPastPlanned && stay.long_stay_tracking) continue
+
+        const startIso = stay.check_in_actual || stay.check_in_planned
+        const st = Array.isArray(stay.stay_type) ? stay.stay_type[0] : stay.stay_type
+        const effectiveSt = st
+          ? {
+              billing_mode: st.billing_mode,
+              duration_hours: st.duration_hours,
+              overtime_hourly_rate: convertToUsd(
+                Number(st.overtime_hourly_rate || 0),
+                st.currency,
+                fxRate
+              ),
+            }
+          : stay.billing_mode
+          ? { billing_mode: stay.billing_mode, duration_hours: 24, overtime_hourly_rate: 0 }
+          : null
+
+        const billing = calculateStayBilling(
+          startIso,
+          nowIso,
+          Number(stay.daily_rate),
+          effectiveSt,
+          rule
+        )
+        const netPaid = (stay.payments || [])
+          .filter((p: any) => !p.is_cancelled)
+          .reduce(
+            (s: number, p: any) =>
+              p.is_refund ? s - Math.abs(Number(p.amount)) : s + Number(p.amount),
+            0
+          )
+
+        const balanceDue = Number((billing.totalAmount - netPaid).toFixed(2))
+        if (balanceDue <= 0.01) continue
+
+        const rate = Number(stay.daily_rate)
+        const coveredDays = rate > 0 ? Math.floor((netPaid / rate) * 10) / 10 : 0
+        const dueDate =
+          rate > 0
+            ? new Date(
+                new Date(startIso).getTime() + (netPaid / rate) * 24 * 60 * 60 * 1000
+              ).toISOString()
+            : startIso
+
+        const cid = Number(stay.client_id || stay.client?.id || 0)
+        const entry = ensureClient(cid, stay.client?.full_name || '-', stay.client?.phone || '')
+        entry.items.push({
+          key: `stay-${stay.id}`,
+          kind: 'stay',
+          label: isPastPlanned
+            ? `Séjour ${stay.reservation_number} (sortie dépassée)`
+            : `Séjour ${stay.reservation_number} (${coveredDays} j payés dépassés)`,
+          link: `/reservations/${stay.id}`,
+          amountDue: balanceDue,
+          dueDate,
+          invoiceId: null,
+          reservationId: stay.id,
         })
       }
 
