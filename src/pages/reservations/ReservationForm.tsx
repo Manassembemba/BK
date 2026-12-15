@@ -92,6 +92,7 @@ export const ReservationForm: React.FC = () => {
   })
   const [selectedClientId, setSelectedClientId] = useState<number | null>(null)
   const [dailyRate, setDailyRate] = useState<number>(10)
+  const [hasManualRateOverride, setHasManualRateOverride] = useState(false)
   const [paymentTerms, setPaymentTerms] = useState<string>('')
   const [notes, setNotes] = useState<string>('')
   const [status, setStatus] = useState<'pending' | 'confirmed' | 'in_progress'>('confirmed')
@@ -281,7 +282,14 @@ export const ReservationForm: React.FC = () => {
     return resolveStayRate(selectedStayType, selectedApartmentId, apartmentRates, exchangeRateUsdCdf)
   }, [selectedStayType, selectedApartmentId, apartmentRates, exchangeRateUsdCdf])
 
+  useEffect(() => {
+    if (!isEdit && !hasManualRateOverride && resolvedRateInfo) {
+      setDailyRate(resolvedRateInfo.priceUsd)
+    }
+  }, [isEdit, hasManualRateOverride, resolvedRateInfo])
+
   const handleSelectStayType = (st: StayType) => {
+    setHasManualRateOverride(false)
     setSelectedStayTypeId(st.id)
     const resolved = resolveStayRate(st, selectedApartmentId, apartmentRates, exchangeRateUsdCdf)
     setDailyRate(resolved.priceUsd)
@@ -297,6 +305,7 @@ export const ReservationForm: React.FC = () => {
   }
 
   const handleSelectApartment = (aptId: number) => {
+    setHasManualRateOverride(false)
     setSelectedApartmentId(aptId)
     if (selectedStayType) {
       const resolved = resolveStayRate(selectedStayType, aptId, apartmentRates, exchangeRateUsdCdf)
@@ -857,7 +866,10 @@ export const ReservationForm: React.FC = () => {
                   value={dailyRate}
                   readOnly={!isAdmin}
                   onChange={(e) => {
-                    if (isAdmin) setDailyRate(Number(e.target.value))
+                    if (isAdmin) {
+                      setHasManualRateOverride(true)
+                      setDailyRate(Number(e.target.value))
+                    }
                   }}
                   required
                   className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none ${
@@ -1009,19 +1021,31 @@ export const ReservationForm: React.FC = () => {
                 <span className="text-gray-500">
                   {billing.unitLabel === 'forfait' ? 'Prix du forfait' : 'Tarif journalier'}
                 </span>
-                <span className="font-medium text-gray-900">{Number(dailyRate).toFixed(2)} USD</span>
+                <span className="font-medium text-gray-900 text-right">
+                  {Number(dailyRate).toFixed(2)} USD
+                  {resolvedRateInfo?.currency === 'CDF' && !hasManualRateOverride && (
+                    <span className="block text-xs text-gray-400">
+                      ({formatCdf(resolvedRateInfo.price)})
+                    </span>
+                  )}
+                </span>
               </div>
               {billing.overtimeHours > 0 && (
                 <div className="flex justify-between text-amber-700">
                   <span>Dépassement (+{billing.overtimeHours}h)</span>
                   <span className="font-medium">
-                    +{(billing.overtimeHours * (resolvedRateInfo?.overtimeRate ?? 0)).toFixed(2)} USD
+                    +{(billing.overtimeHours * (resolvedRateInfo?.overtimeRateUsd ?? 0)).toFixed(2)} USD
                   </span>
                 </div>
               )}
               <div className="border-t border-gray-200 pt-2.5 flex justify-between text-base font-bold">
                 <span className="text-gray-900">Montant total</span>
-                <span className="text-blue-600">{totalAmount.toFixed(2)} USD</span>
+                <span className="text-blue-600 text-right">
+                  {totalAmount.toFixed(2)} USD
+                  <span className="block text-xs font-normal text-gray-500">
+                    ≈ {formatCdf(totalAmount * exchangeRateUsdCdf)}
+                  </span>
+                </span>
               </div>
             </div>
 
