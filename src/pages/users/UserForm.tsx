@@ -123,19 +123,39 @@ export default function UserForm() {
       if (signUpError) throw signUpError
       const createdUserId = signUpData.user?.id
 
+      if (
+        signUpData.user &&
+        Array.isArray(signUpData.user.identities) &&
+        signUpData.user.identities.length === 0
+      ) {
+        throw new Error(
+          'Un compte utilisateur existe déjà avec cette adresse e-mail.'
+        )
+      }
+
       if (!createdUserId) {
         throw new Error("Impossible de récupérer l'identifiant du nouvel utilisateur.")
       }
 
-      const { error: profileError } = await supabase.from('profiles').insert({
-        id: createdUserId,
-        full_name: formData.full_name.trim(),
-        username: formData.username.trim(),
-        role: formData.role,
-        is_active: true,
-      })
+      const { error: profileError } = await supabase.from('profiles').upsert(
+        {
+          id: createdUserId,
+          full_name: formData.full_name.trim(),
+          username: formData.username.trim(),
+          role: formData.role,
+          is_active: true,
+        },
+        { onConflict: 'id' }
+      )
 
-      if (profileError) throw profileError
+      if (profileError) {
+        if (profileError.message?.includes('profiles_id_fkey')) {
+          throw new Error(
+            "Le compte d'authentification n'a pas pu être créé (e-mail déjà utilisé ou confirmation requise dans Supabase Auth)."
+          )
+        }
+        throw profileError
+      }
 
       await supabase.from('audit_logs').insert({
         user_id: currentUser?.id,
