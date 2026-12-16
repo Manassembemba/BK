@@ -8,12 +8,13 @@ import { useAuth } from '../../contexts/AuthContext'
 import PageHeader from '../../components/ui/PageHeader'
 
 interface UserFormData {
-  email: string
   password: string
   full_name: string
   username: string
   role: Profile['role']
 }
+
+const USERNAME_EMAIL_DOMAIN = 'bkhouse.app'
 
 export default function UserForm() {
   const { id } = useParams<{ id: string }>()
@@ -22,7 +23,6 @@ export default function UserForm() {
   const isEdit = Boolean(id)
 
   const [formData, setFormData] = useState<UserFormData>({
-    email: '',
     password: '',
     full_name: '',
     username: '',
@@ -66,13 +66,22 @@ export default function UserForm() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    if (!formData.full_name.trim() || !formData.username.trim()) {
+    const cleanUsername = formData.username.trim().toLowerCase()
+
+    if (!formData.full_name.trim() || !cleanUsername) {
       toast.error("Le nom complet et le nom d'utilisateur sont requis.")
       return
     }
 
-    if (!isEdit && (!formData.email.trim() || formData.password.length < 6)) {
-      toast.error("L'email et un mot de passe d'au moins 6 caractères sont requis.")
+    if (!/^[a-z0-9._-]+$/.test(cleanUsername)) {
+      toast.error(
+        "Le nom d'utilisateur ne doit contenir que des lettres, chiffres, points, tirets ou underscores (sans espaces)."
+      )
+      return
+    }
+
+    if (!isEdit && formData.password.length < 6) {
+      toast.error('Un mot de passe d’au moins 6 caractères est requis.')
       return
     }
 
@@ -83,7 +92,7 @@ export default function UserForm() {
           .from('profiles')
           .update({
             full_name: formData.full_name.trim(),
-            username: formData.username.trim(),
+            username: cleanUsername,
             role: formData.role,
           })
           .eq('id', id)
@@ -97,7 +106,7 @@ export default function UserForm() {
           details: {
             target_user_id: id,
             full_name: formData.full_name.trim(),
-            username: formData.username.trim(),
+            username: cleanUsername,
             role: formData.role,
           },
         })
@@ -107,15 +116,28 @@ export default function UserForm() {
         return
       }
 
+      // Vérifier si le nom d'utilisateur est déjà pris dans profiles
+      const { data: existingProfile } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('username', cleanUsername)
+        .limit(1)
+
+      if (existingProfile && existingProfile.length > 0) {
+        throw new Error(`Le nom d'utilisateur "${cleanUsername}" est déjà utilisé.`)
+      }
+
+      const technicalEmail = `${cleanUsername}@${USERNAME_EMAIL_DOMAIN}`
+
       // Create new user via isolated client so admin session is preserved
       const isolatedAuth = createIsolatedAuthClient()
       const { data: signUpData, error: signUpError } = await isolatedAuth.auth.signUp({
-        email: formData.email.trim(),
+        email: technicalEmail,
         password: formData.password,
         options: {
           data: {
             full_name: formData.full_name.trim(),
-            username: formData.username.trim(),
+            username: cleanUsername,
             role: formData.role,
           },
         },
@@ -128,9 +150,7 @@ export default function UserForm() {
         Array.isArray(signUpData.user.identities) &&
         signUpData.user.identities.length === 0
       ) {
-        throw new Error(
-          'Un compte utilisateur existe déjà avec cette adresse e-mail.'
-        )
+        throw new Error(`Le nom d'utilisateur "${cleanUsername}" est déjà enregistré.`)
       }
 
       if (!createdUserId) {
@@ -141,7 +161,7 @@ export default function UserForm() {
         {
           id: createdUserId,
           full_name: formData.full_name.trim(),
-          username: formData.username.trim(),
+          username: cleanUsername,
           role: formData.role,
           is_active: true,
         },
@@ -151,7 +171,7 @@ export default function UserForm() {
       if (profileError) {
         if (profileError.message?.includes('profiles_id_fkey')) {
           throw new Error(
-            "Le compte d'authentification n'a pas pu être créé (e-mail déjà utilisé ou confirmation requise dans Supabase Auth)."
+            "Le compte n'a pas pu être créé dans Supabase Auth (désactivez 'Confirm email' dans Authentication > Providers > Email sur Supabase, ou vérifiez que ce username n'existe pas déjà)."
           )
         }
         throw profileError
@@ -163,8 +183,7 @@ export default function UserForm() {
         entity_type: 'profiles',
         details: {
           target_user_id: createdUserId,
-          email: formData.email.trim(),
-          username: formData.username.trim(),
+          username: cleanUsername,
           role: formData.role,
         },
       })
@@ -210,39 +229,6 @@ export default function UserForm() {
         onSubmit={handleSubmit}
         className="bg-white rounded-xl border border-gray-200 shadow-sm p-6 space-y-6"
       >
-        {!isEdit && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Adresse email *
-              </label>
-              <input
-                type="email"
-                required
-                value={formData.email}
-                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                placeholder="utilisateur@bkhouse.com"
-                className="w-full px-3.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Mot de passe *
-              </label>
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={formData.password}
-                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                placeholder="Minimum 6 caractères"
-                className="w-full px-3.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              />
-            </div>
-          </div>
-        )}
-
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -272,6 +258,23 @@ export default function UserForm() {
             />
           </div>
         </div>
+
+        {!isEdit && (
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">
+              Mot de passe *
+            </label>
+            <input
+              type="password"
+              required
+              minLength={6}
+              value={formData.password}
+              onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+              placeholder="Minimum 6 caractères"
+              className="w-full px-3.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+            />
+          </div>
+        )}
 
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">

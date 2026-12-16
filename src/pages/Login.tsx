@@ -1,13 +1,13 @@
 import React, { useState } from 'react'
 import { useNavigate, Navigate } from 'react-router-dom'
-import { Building2, Eye, EyeOff, Lock, Mail, Loader2 } from 'lucide-react'
+import { Building2, Eye, EyeOff, Lock, User, Loader2 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 
 export default function LoginPage() {
   const { user, signIn } = useAuth()
   const navigate = useNavigate()
 
-  const [email, setEmail] = useState('')
+  const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -21,18 +21,23 @@ export default function LoginPage() {
     e.preventDefault()
     setErrorMessage(null)
 
-    if (!email || !password) {
+    const cleanIdentifier = identifier.trim().toLowerCase()
+    if (!cleanIdentifier || !password) {
       setErrorMessage('Veuillez renseigner tous les champs.')
       return
     }
 
+    const authEmail = cleanIdentifier.includes('@')
+      ? cleanIdentifier
+      : `${cleanIdentifier}@bkhouse.app`
+
     setLoading(true)
     try {
-      const { error } = await signIn(email, password)
+      const { error } = await signIn(authEmail, password)
       if (error) {
         setErrorMessage(
           error.message === 'Invalid login credentials'
-            ? 'Identifiants incorrects. Veuillez vérifier votre adresse email et mot de passe.'
+            ? "Identifiants incorrects. Veuillez vérifier votre nom d'utilisateur et mot de passe."
             : error.message
         )
       } else {
@@ -65,16 +70,17 @@ export default function LoginPage() {
         <form onSubmit={handleSubmit} className="space-y-5">
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-1.5">
-              Adresse email
+              Nom d'utilisateur ou e-mail
             </label>
             <div className="relative">
-              <Mail className="w-5 h-5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <User className="w-5 h-5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
-                type="email"
+                type="text"
                 required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="nom@exemple.com"
+                value={identifier}
+                onChange={(e) => setIdentifier(e.target.value)}
+                placeholder="jdupont"
+                autoComplete="username"
                 className="w-full pl-10 pr-4 py-2.5 bg-gray-50 border border-gray-300 rounded-xl text-gray-900 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
               />
             </div>
